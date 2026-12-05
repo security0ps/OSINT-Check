@@ -40,21 +40,39 @@ The tool does not enforce licenses. Enter paid limits under `limits` in `config.
 
 ## Installation with Docker Compose
 
+For a step-by-step setup from scratch and updates, see [INSTALL.md](INSTALL.md). This section adds background and options.
+
 You need Docker with Compose and Git. The configuration lives in `deploy/`.
+
+Install the tool under `/opt/osint-check`, not in a personal home directory. If that account is removed, `.env`, `config/` and `certs/` would be lost with it, and other admins could not manage the service. The folder belongs to `root`; admins work in it with `sudo`. All commands below assume this path; adjust it if you install elsewhere.
 
 **First installation**
 
 ```bash
-git clone https://github.com/security0ps/OSINT-Check.git osint-check
-cd osint-check/deploy
-cp -i .env.example .env
-chmod 600 .env                    # then set SITE_ADDRESS
-mkdir -p config
-cp -i config.example.json config/config.json   # add your own domains
-chmod 644 config/config.json      # contains no secrets, the service runs without root
-docker compose up -d --build
-docker compose exec app cat /data/setup-code
+sudo git clone https://github.com/security0ps/OSINT-Check.git /opt/osint-check
+cd /opt/osint-check/deploy
+sudo cp -i .env.example .env
+sudo chmod 600 .env                       # then set SITE_ADDRESS: sudo nano .env
+sudo mkdir -p config
+sudo cp -i config.example.json config/config.json   # add your own domains
+sudo chmod 644 config/config.json         # contains no secrets, the service runs without root
+sudo docker compose up -d --build --wait
+sudo docker compose exec app cat /data/setup-code
 ```
+
+Members of the `docker` group can run `docker compose` without `sudo`; `git`, `cp` and editing `.env` still need it.
+
+**Moving an existing installation out of a home directory** (example: `~/osint-check`). The password, web keys and lists are kept because Docker finds the volumes by the folder name `deploy`, which does not change:
+
+```bash
+cd ~/osint-check/deploy && sudo docker compose down
+sudo mv ~/osint-check /opt/osint-check
+sudo chown -R root:root /opt/osint-check
+sudo chmod 600 /opt/osint-check/deploy/.env
+cd /opt/osint-check/deploy && sudo docker compose up -d --wait
+```
+
+Back up `.env` and `config/config.json` separately, e.g. in a password manager or the server backup. They are the only files that cannot be restored from GitHub.
 
 Open the configured HTTPS address. During the first setup, enter the code from the last command and choose a team password with at least 12 characters. The code is valid once and is renewed if the service restarts before setup. If a password is already set through the environment or configuration, there is no code and you can sign in directly.
 
@@ -74,43 +92,56 @@ The `app_data` volume contains the salted password hash, the API keys and the li
 4. Preferably do not expose the tool to the internet, only to the company network or VPN. `Caddyfile` contains a template for an IP allowlist.
 5. Add all your own domains under `internal_domains`. `*.example.com` and internationalized domain names work too.
 
-**Operation:**
+## Reset or change the password
 
-- Reset the password (set in the browser): `docker compose exec app rm /data/password.json`, then `docker compose restart app`, and get the new code with `docker compose exec app cat /data/setup-code`. Then set a new password in the browser. Everyone is signed out.
-- Set the password through `.env`: set `OSINT_PASSWORD` and run `docker compose up -d`. It takes precedence over the password set in the browser. Everyone is signed out.
+Run these commands in `/opt/osint-check/deploy`. Everyone is signed out afterwards; share the new password through a secure channel. Change the password when someone leaves the team.
+
+**Password set in the browser (default):**
+
+```bash
+sudo docker compose exec app rm /data/password.json
+sudo docker compose restart app
+sudo docker compose exec app cat /data/setup-code
+```
+
+Open the tool, enter the setup code and choose a new password with at least 12 characters. The code is valid once; if it is rejected, it was already used or the app restarted, so fetch it again with the last command.
+
+**Password set in `.env`:** if `OSINT_PASSWORD` is set, it takes precedence over the password set in the browser and there is no setup code. Change or look up the value with `sudo nano .env`, then run `sudo docker compose up -d`. `docker compose restart` does not pick up changes to `.env`. Avoid `$`, `#`, quotes and spaces in the value. To go back to setting the password in the browser, leave `OSINT_PASSWORD=` empty, run `sudo docker compose up -d` and follow the steps above.
+
+## Operation
+
+Run these commands in `/opt/osint-check/deploy` (with `sudo`, or as a member of the `docker` group).
+
 - Reset all web keys at once: `docker compose exec app rm /data/keys.json`, then `docker compose restart app`. Remove individual keys under **Sources**.
 - The logs (in German) contain sign-ins, the number of checked values, and changes to API keys and lists, each with the client IP, but never the values or keys themselves. `docker compose logs app | grep API-Key` shows key changes, `grep "Lokale Liste"` shows list changes.
 
 **Update**
 
-Open the existing project folder (or its `deploy/` subfolder). The folder name may differ from `osint-check`.
-
 ```bash
 (
   set -e
-  project=$(git rev-parse --show-toplevel)
-  cd "$project"
-  git log --oneline -1  # note the current version for a rollback
-  git switch main
-  git pull --ff-only origin main
+  cd /opt/osint-check
+  sudo git log --oneline -1  # note the current version for a rollback
+  sudo git switch main
+  sudo git pull --ff-only origin main
   cd deploy
-  docker compose up -d --build --wait
-  docker compose logs app | grep läuft
+  sudo docker compose up -d --build --wait
+  sudo docker compose logs app | grep läuft
 )
 ```
 
-The last line prints the running version ("OSINT-Check … läuft auf Port 8484"). `.env`, `config/` and `certs/` are excluded from Git and stay unchanged. The password hash, web keys, web lists and certificates live in Docker volumes and are kept. Your own changes to `Caddyfile` or `docker-compose.yml` are kept as well. If `git pull` reports that they would be overwritten: `git stash`, `git pull`, `git stash pop`, and resolve any conflict markers by hand. Roll back with `git checkout <commit>` and `docker compose up -d --build` again; return to the latest version with the update block above. Everyone is signed out during an update.
+The last line prints the running version ("OSINT-Check … läuft auf Port 8484"). `.env`, `config/` and `certs/` are excluded from Git and stay unchanged. The password hash, web keys, web lists and certificates live in Docker volumes and are kept. Your own changes to `Caddyfile` or `docker-compose.yml` are kept as well. If `git pull` reports that they would be overwritten: `git stash`, `git pull`, `git stash pop`, and resolve any conflict markers by hand. Roll back with `sudo git checkout <commit>` and `sudo docker compose up -d --build` again; return to the latest version with the update block above. Everyone is signed out during an update.
 
 **Start from scratch:**
 
 ```bash
-cd ~/osint-check/deploy
-cp .env config/config.json ~/         # optional: back up settings
-docker compose down -v --rmi local    # delete containers, volumes and the built image
-cd ~ && rm -rf osint-check
+cd /opt/osint-check/deploy
+sudo cp .env config/config.json ~/          # optional: back up settings
+sudo docker compose down -v --rmi local     # delete containers, volumes and the built image
+cd / && sudo rm -rf /opt/osint-check
 ```
 
-This also deletes the password, web keys, web lists and certificates. With `tls internal`, the new root certificate must be distributed again afterwards. To reset only the app and keep the certificates: `docker compose down`, `docker volume rm deploy_app_data` (check the name with `docker volume ls`), `docker compose up -d`.
+This also deletes the password, web keys, web lists and certificates. With `tls internal`, the new root certificate must be distributed again afterwards. To reset only the app and keep the certificates: `sudo docker compose down`, `sudo docker volume rm deploy_app_data` (check the name with `sudo docker volume ls`), `sudo docker compose up -d`.
 
 **HTTPS inspection (SSL scanning) on Ubuntu.** If the company proxy inspects outgoing API connections, its CA must be in the Docker host's certificate store. If `/etc/ssl/certs/ca-certificates.crt` exists on the host as a bundle file, add this line under `services.app.volumes` in `deploy/docker-compose.yml`:
 
