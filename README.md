@@ -1,7 +1,7 @@
 # OSINT-Check
 
 Checks URLs, hashes, IPs, domains and local files against several threat intelligence services in parallel. The web interface (German and English) runs with Docker Compose behind Caddy.
-<img width="1512" height="853" alt="image" src="https://github.com/user-attachments/assets/88fd7273-49cc-43c3-974a-72c01bfa19a5" />
+![OSINT-Check interface showing indicator results and a local MISP list](docs/images/screenshot.png)
 
 ```text
 Input (text or file)
