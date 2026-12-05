@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -220,4 +221,110 @@ func TestFinishedJobsAreBounded(t *testing.T) {
 	if n := len(e.jobs); n > maxStoredJobs {
 		t.Fatalf("%d Aufträge im Speicher", n)
 	}
+}
+
+func TestInternalValuesOnlyGoToLocalLists(t *testing.T) {
+	var external, local atomic.Int32
+	ext := &sources.Source{ID: "ext", Name: "Extern", Group: "ext", Types: []ioc.Type{ioc.IPv4},
+		Check: func(context.Context, *sources.Client, string, ioc.Indicator) (sources.Finding, error) {
+			external.Add(1)
+			return sources.Finding{Verdict: sources.NotFound}, nil
+		}}
+	loc := &sources.Source{ID: "liste-x", Name: "Liste", Group: "liste:x", Types: []ioc.Type{ioc.IPv4}, Local: true,
+		Check: func(_ context.Context, _ *sources.Client, _ string, in ioc.Indicator) (sources.Finding, error) {
+			local.Add(1)
+			if in.Value == "10.0.0.5" {
+				return sources.Finding{Verdict: sources.Malicious, Summary: "Steht auf der lokalen Liste"}, nil
+			}
+			return sources.Finding{Verdict: sources.NotFound}, nil
+		}}
+	e := New(sources.NewClient(nil), []*SourceConfig{
+		{Source: ext, Limiter: NewLimiter(sources.Limit{})},
+		{Source: loc, Limiter: NewLimiter(sources.Limit{})},
+	}, ioc.Options{})
+	for round := 0; round < 2; round++ {
+		j, err := e.Submit("10.0.0.5 10.0.0.6", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := wait(t, j)
+		if got := v.Items[0].Assessment.Level; got != LevelMalicious {
+			t.Fatalf("interner Treffer auf lokaler Liste: %s", got)
+		}
+		if got := v.Items[1].Assessment; got.Level != LevelInternal || got.ActionCode != "internal_local" {
+			t.Fatalf("interner Wert ohne Treffer: %+v", got)
+		}
+	}
+	if external.Load() != 0 {
+		t.Fatal("interner Wert ging an eine externe Quelle")
+	}
+	if local.Load() != 4 {
+		t.Fatalf("lokale Liste %d-mal gefragt, erwartet 4 (kein Zwischenspeicher)", local.Load())
+	}
+}
+
+func internalItem(results ...Result) Item {
+	return Item{Indicator: ioc.Indicator{Internal: true}, Results: results}
+}
+
+func listResult(id string, status sources.Status, v sources.Verdict, warnings ...string) Result {
+	return Result{Source: id, Name: id, Group: "liste:misp", Status: status,
+		Finding: sources.Finding{Verdict: v, Summary: "Nicht auf der lokalen Liste", Warnings: warnings}}
+}
+
+func hasReason(a Assessment, part string) bool {
+	for _, r := range a.Reasons {
+		if strings.Contains(r, part) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestAssessInternalLocalLists(t *testing.T) {
+	failed := func(id string) Result {
+		return Result{Source: id, Name: id, Group: "liste:misp", Status: sources.StatusError, Error: "Lokale Liste konnte nicht geladen werden"}
+	}
+	t.Run("alle Listen ohne Treffer", func(t *testing.T) {
+		a := Assess(internalItem(listResult("a", sources.StatusOK, sources.NotFound), listResult("b", sources.StatusOK, sources.NotFound)), true)
+		if a.Level != LevelInternal || a.ActionCode != "internal_local" {
+			t.Fatalf("%+v", a)
+		}
+	})
+	t.Run("alle Listen fehlgeschlagen", func(t *testing.T) {
+		a := Assess(internalItem(failed("a"), failed("b")), true)
+		if a.Level != LevelUnchecked || a.ActionCode == "internal_local" || !hasReason(a, "Interner Wert") {
+			t.Fatalf("Fehlschlag als Erfolg gemeldet: %+v", a)
+		}
+	})
+	t.Run("gemischt", func(t *testing.T) {
+		a := Assess(internalItem(listResult("a", sources.StatusOK, sources.NotFound), failed("b")), true)
+		if a.Level == LevelInternal || a.ActionCode == "internal_local" || !hasReason(a, "Unvollständig: 1 von 2") {
+			t.Fatalf("Teilergebnis als vollständig gemeldet: %+v", a)
+		}
+	})
+	t.Run("abgebrochen", func(t *testing.T) {
+		a := Assess(internalItem(Result{Source: "a", Name: "a", Status: sources.StatusSkipped, Error: "Abgebrochen"}), true)
+		if a.Level != LevelUnchecked || a.ActionCode == "internal_local" {
+			t.Fatalf("Abbruch als geprüft gemeldet: %+v", a)
+		}
+	})
+	t.Run("veralteter Stand ohne Treffer", func(t *testing.T) {
+		a := Assess(internalItem(listResult("a", sources.StatusOK, sources.NotFound, "Lokale Liste a ist nicht erreichbar, verwendet wird der Stand von gestern")), true)
+		if a.Level != LevelInternal || !hasReason(a, "Achtung: Lokale Liste a ist nicht erreichbar") {
+			t.Fatalf("Hinweis auf veralteten Stand fehlt: %+v", a)
+		}
+	})
+	t.Run("läuft noch", func(t *testing.T) {
+		a := Assess(internalItem(listResult("a", sources.StatusOK, sources.NotFound), Result{Source: "b", Status: sources.StatusPending}), false)
+		if a.Level != LevelPending {
+			t.Fatalf("%+v", a)
+		}
+	})
+	t.Run("Ausnahmeliste", func(t *testing.T) {
+		a := Assess(internalItem(listResult("a", sources.StatusOK, sources.Clean)), true)
+		if a.Level != LevelInternal || a.ActionCode != "internal_allowlisted" {
+			t.Fatalf("%+v", a)
+		}
+	})
 }

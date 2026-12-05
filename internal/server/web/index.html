@@ -6,12 +6,12 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#1c2026">
   <title>OSINT-Check</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563c9'/%3E%3Ccircle cx='14' cy='14' r='7' fill='none' stroke='white' stroke-width='3'/%3E%3Cpath d='M19 19l7 7' stroke='white' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">OSINT-Check</div>
+    <div class="brand"><img src="logo.svg" alt="" width="44" height="44">OSINT-Check</div>
     <div class="topbar-actions">
       <select id="language" class="btn" aria-label="Sprache" data-en-label="Language">
         <option lang="de" value="de">Deutsch</option>
@@ -67,6 +67,7 @@
 
   <section id="login" class="login" hidden>
     <form id="loginForm" class="panel">
+      <img class="login-logo" src="logo.png" alt="OSINT-Check" width="240" height="240">
       <h1 id="loginTitle"><span data-en="Sign in">Anmelden</span></h1>
       <div id="setupFields" hidden>
         <h1><span data-en="Set your team password">Team-Passwort festlegen</span></h1>
@@ -89,7 +90,6 @@
     </form>
     <p id="licenseNote" class="note"><span data-en="Most services restrict commercial use of their free plans. Check their terms before using this tool at work.">Die Gratis-Zugänge der meisten Dienste sind nicht für kommerzielle Nutzung gedacht. Prüfe die Bedingungen, bevor du das Tool im Unternehmen einsetzt.</span></p>
     <div id="sourcesList"></div>
-    <p id="keyStatus" role="status"></p>
   </dialog>
 
   <script src="sha256.js"></script>

@@ -104,7 +104,7 @@ func TestAuthAndRateErrors(t *testing.T) {
 
 func TestAbuseIPDB(t *testing.T) {
 	c, got := fake(t, "https://api.abuseipdb.com/api/v2", 200,
-		`{"data":{"abuseConfidenceScore":71,"totalReports":3,"usageType":"Content Delivery Network","isTor":true}}`)
+		`{"data":{"ipAddress":"8.8.8.8","abuseConfidenceScore":71,"totalReports":3,"usageType":"Content Delivery Network","isTor":true}}`)
 	f, err := checkAbuseIPDB(context.Background(), c, "K", ind(t, "8.8.8.8"))
 	if err != nil {
 		t.Fatal(err)
@@ -278,5 +278,42 @@ func TestEverySourceComplete(t *testing.T) {
 		if s.ID == "" || s.Name == "" || s.Group == "" || s.Check == nil || len(s.Types) == 0 || s.License == "" {
 			t.Errorf("%+v unvollständig", s)
 		}
+	}
+}
+
+func TestAbuseIPDBRejectsIncompleteResponses(t *testing.T) {
+	cases := map[string]string{
+		"leeres Objekt":   `{}`,
+		"null":            `null`,
+		"data null":       `{"data":null}`,
+		"ohne Score":      `{"data":{"ipAddress":"8.8.8.8","totalReports":0}}`,
+		"ohne Meldungen":  `{"data":{"ipAddress":"8.8.8.8","abuseConfidenceScore":0}}`,
+		"ohne IP":         `{"data":{"abuseConfidenceScore":0,"totalReports":0}}`,
+		"Score null":      `{"data":{"ipAddress":"8.8.8.8","abuseConfidenceScore":null,"totalReports":0}}`,
+		"andere IP":       `{"data":{"ipAddress":"1.1.1.1","abuseConfidenceScore":0,"totalReports":0}}`,
+		"Score außerhalb": `{"data":{"ipAddress":"8.8.8.8","abuseConfidenceScore":150,"totalReports":0}}`,
+		"HTML vom Proxy":  `<html>Proxy</html>`,
+	}
+	for name, body := range cases {
+		c, _ := fake(t, "https://api.abuseipdb.com/api/v2", 200, body)
+		f, err := checkAbuseIPDB(context.Background(), c, "K", ind(t, "8.8.8.8"))
+		if err == nil {
+			t.Errorf("%s: Einstufung %s statt Fehler", name, f.Verdict)
+		}
+	}
+}
+
+func TestAbuseIPDBZeroScoreIsClean(t *testing.T) {
+	c, _ := fake(t, "https://api.abuseipdb.com/api/v2", 200,
+		`{"data":{"ipAddress":"8.8.8.8","abuseConfidenceScore":0,"totalReports":0,"numDistinctUsers":0}}`)
+	f, err := checkAbuseIPDB(context.Background(), c, "K", ind(t, "8.8.8.8"))
+	if err != nil || f.Verdict != Clean {
+		t.Fatalf("%+v %v", f, err)
+	}
+	// IPv6 in anderer Schreibweise gehört zur selben Adresse.
+	c, _ = fake(t, "https://api.abuseipdb.com/api/v2", 200,
+		`{"data":{"ipAddress":"2001:4860:4860:0:0:0:0:8888","abuseConfidenceScore":0,"totalReports":0}}`)
+	if f, err := checkAbuseIPDB(context.Background(), c, "K", ind(t, "2001:4860:4860::8888")); err != nil || f.Verdict != Clean {
+		t.Fatalf("IPv6: %+v %v", f, err)
 	}
 }

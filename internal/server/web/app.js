@@ -303,12 +303,19 @@
     return b;
   }
 
+  // Namen eingebauter Quellen, die übersetzt werden. Eigene Listen behalten
+  // ihren Namen, deshalb hier keine allgemeine Übersetzung.
+  const SOURCE_NAMES_EN = { 'Domain-Alter (RDAP)': 'Domain age (RDAP)' };
+  function sourceName(name) {
+    return language.current === 'en' && Object.hasOwn(SOURCE_NAMES_EN, name) ? SOURCE_NAMES_EN[name] : name;
+  }
+
   function sourceTable(results) {
     const table = el('table', 'src-table');
     const body = el('tbody');
     results.forEach((r) => {
       const tr = el('tr');
-      const name = el('td', 'src-name', r.name);
+      const name = el('td', 'src-name', sourceName(r.name));
       const state = el('td', 'src-state');
       if (r.status === 'ok') {
         const b = el('span', 'badge', label(VERDICTS, r.verdict) || r.verdict);
@@ -415,15 +422,17 @@
   // --- Quellen -----------------------------------------------------------
 
   let keyBusy = false; // nur eine Key-Änderung zur Zeit
+  const keyFeedback = {}; // letzte Rückmeldung je Key, übersteht den Neuaufbau
 
   function renderSources() {
     const box = $('sourcesList');
     box.replaceChildren();
     const shown = new Set();
     meta.sources.forEach((s) => {
+      if (s.list) return; // eigene Listen stehen unten in einem eigenen Bereich
       const row = el('div', 'source-row');
       const top = el('div', 'source-top');
-      top.append(el('span', 'source-name', s.name));
+      top.append(el('span', 'source-name', sourceName(s.name)));
       const state = el('span', 'badge', s.configured ? t('Aktiv', 'Active') : label(STATES, 'no_key'));
       if (s.configured) state.dataset.v = 'clean';
       top.append(state);
@@ -439,32 +448,49 @@
       }
       if (meta.editable && s.key_name && !shown.has(s.key_name)) {
         shown.add(s.key_name);
-        const names = meta.sources.filter(src => src.key_name === s.key_name).map(src => src.name).join(', ');
+        const names = meta.sources.filter(src => src.key_name === s.key_name).map(src => sourceName(src.name)).join(', ');
         const form = el('form');
+        form.noValidate = true; // eigene Prüfung, damit die Meldung am Formular erscheint
         const input = el('input');
         input.type = 'password';
-        input.required = true;
         input.maxLength = 4096;
         input.autocomplete = 'off';
+        const statusId = 'keyStatus-' + s.key_name;
+        input.setAttribute('aria-describedby', statusId);
         const caption = el('label', '', t('Neuer API-Key für ', 'New API key for ') + names);
         caption.append(input);
         const save = el('button', 'btn', t('Testen und speichern', 'Test and save'));
         form.append(caption, save);
-        const send = async (value, done) => {
+        // Rückmeldung direkt am Formular. Sie steht in keyFeedback, damit sie
+        // nach dem Neuaufbau der Liste wieder erscheint.
+        const status = el('p', 'key-status');
+        status.id = statusId;
+        status.setAttribute('role', 'status');
+        status.setAttribute('aria-live', 'polite');
+        const show = (kind, text) => {
+          keyFeedback[s.key_name] = { kind, text };
+          status.dataset.kind = kind;
+          status.textContent = text;
+          input.setAttribute('aria-invalid', kind === 'error' ? 'true' : 'false');
+        };
+        const last = keyFeedback[s.key_name];
+        if (last) show(last.kind, last.text);
+        const send = async (body, done) => {
           if (keyBusy) return;
           keyBusy = true;
           box.querySelectorAll('button').forEach(b => { b.disabled = true; });
-          $('keyStatus').textContent = value ? t('Key wird beim Dienst getestet …', 'Testing key with the service …') : '';
+          show('pending', body.remove ? t('Web-Key wird entfernt …', 'Removing web key …') : t('Key wird beim Dienst getestet …', 'Testing key with the service …'));
           try {
-            await api('key', 'PUT', { name: s.key_name, value });
+            await api('key', 'PUT', { name: s.key_name, ...body });
             input.value = '';
+            keyFeedback[s.key_name] = { kind: 'ok', text: names + done };
             meta = await api('meta');
             applyMeta();
             renderSources();
-            $('keyStatus').textContent = names + done;
           } catch (error) {
             if (error.status === 401) { location.reload(); return; }
-            $('keyStatus').textContent = names + ': ' + message(error.message, error.code);
+            show('error', names + ': ' + message(error.message, error.code));
+            input.focus();
           } finally {
             keyBusy = false;
             box.querySelectorAll('button').forEach(b => { b.disabled = false; });
@@ -472,7 +498,16 @@
         };
         form.addEventListener('submit', event => {
           event.preventDefault();
-          send(input.value, t(': geprüft und gespeichert', ': tested and saved'));
+          const value = input.value.trim();
+          if (!value) {
+            show('error', t('Bitte einen API-Key eingeben. Der gespeicherte Key bleibt unverändert.', 'Enter an API key. The saved key stays unchanged.'));
+            input.focus();
+            return;
+          }
+          send({ value }, t(': geprüft und gespeichert', ': tested and saved'));
+        });
+        input.addEventListener('input', () => {
+          if (status.dataset.kind === 'error') { delete keyFeedback[s.key_name]; status.textContent = ''; status.dataset.kind = ''; input.setAttribute('aria-invalid', 'false'); }
         });
         row.append(form);
         if ((meta.web_keys || []).includes(s.key_name)) {
@@ -480,13 +515,168 @@
           remove.type = 'button';
           remove.title = t('Danach gilt wieder der Key aus der .env, falls vorhanden', 'The key from .env applies again, if set');
           remove.addEventListener('click', () => {
-            if (confirm(t('Web-Key für ', 'Remove web key for ') + names + '?')) send('', t(': Web-Key entfernt', ': web key removed'));
+            if (confirm(t('Web-Key für ', 'Remove web key for ') + names + '?')) send({ remove: true }, t(': Web-Key entfernt', ': web key removed'));
           });
           row.append(remove);
         }
+        row.append(status);
       }
       box.append(row);
     });
+    renderLists(box);
+  }
+
+  // --- Eigene Listen -----------------------------------------------------
+
+  let listBusy = false;
+  let listFeedback = null; // letzte Rückmeldung zu Listen, übersteht den Neuaufbau
+
+  function showListStatus(kind, text) {
+    listFeedback = text ? { kind, text } : null;
+    const status = $('listStatus');
+    if (!status) return;
+    status.dataset.kind = kind;
+    status.textContent = text;
+  }
+
+  const LIST_VERDICTS = [
+    ['malicious', 'Blockliste (bösartig)', 'Blocklist (malicious)'],
+    ['suspicious', 'Verdächtig', 'Suspicious'],
+    ['clean', 'Ausnahmeliste (sauber)', 'Allowlist (clean)'],
+  ];
+
+  function renderLists(box) {
+    const lists = meta.sources.filter(s => s.list);
+    const section = el('div', 'list-section');
+    section.append(el('h3', '', t('Eigene Listen', 'Own lists')));
+    section.append(el('p', 'hint small', t('Textdateien von einem Webserver im Firmennetz, ein Wert pro Zeile (URL, IP, Netz, Domain oder Hash). Sie prüfen auch interne Werte. Listen mit gleicher Gruppe zählen in der Bewertung als eine Quelle.', 'Text files from a web server in the company network, one value per line (URL, IP, network, domain or hash). They also check internal values. Lists in the same group count as one source in the assessment.')));
+    lists.forEach((s) => {
+      const st = s.list;
+      const row = el('div', 'source-row');
+      const top = el('div', 'source-top');
+      top.append(el('span', 'source-name', s.name));
+      const badge = el('span', 'badge', st.error && !st.entries ? t('Fehler', 'Error') : t('Aktiv', 'Active'));
+      if (st.error && !st.entries) badge.dataset.v = 'malicious';
+      else if (st.error) badge.dataset.v = 'suspicious';
+      else badge.dataset.v = 'clean';
+      top.append(badge);
+      row.append(top);
+      row.append(el('span', 'hint small list-url', st.url));
+      const info = [t('Gruppe ', 'Group ') + st.group, label3(st.verdict), t(`alle ${st.refresh_minutes} Min.`, `every ${st.refresh_minutes} min`)];
+      if (st.fetched) info.push(`${st.entries} ${t('Einträge', 'entries')}, ${t('Stand', 'updated')} ${new Date(st.fetched).toLocaleString(language.current)}`);
+      else info.push(t('noch nicht geladen', 'not loaded yet'));
+      row.append(el('span', 'hint small', info.join(' · ')));
+      if (st.error) row.append(el('span', 'small list-error', message(st.error)));
+      if (meta.editable && s.web_list) {
+        const actions = el('div', 'copy-row');
+        const edit = el('button', 'btn ghost small', t('Bearbeiten', 'Edit'));
+        edit.type = 'button';
+        edit.addEventListener('click', () => openListForm(section, s));
+        const remove = el('button', 'btn ghost small', t('Entfernen', 'Remove'));
+        remove.type = 'button';
+        remove.addEventListener('click', async () => {
+          if (!confirm(t('Liste entfernen: ', 'Remove list: ') + s.name + '?')) return;
+          await listRequest(`lists/${encodeURIComponent(s.id.replace(/^liste-/, ''))}`, 'DELETE', undefined, s.name + t(': entfernt', ': removed'));
+        });
+        actions.append(edit, remove);
+        row.append(actions);
+      } else if (!s.web_list) {
+        row.append(el('span', 'hint small', t('Aus der config.json, nur dort änderbar', 'From config.json, can only be changed there')));
+      }
+      section.append(row);
+    });
+    if (meta.editable) {
+      const add = el('button', 'btn', t('Liste hinzufügen', 'Add list'));
+      add.type = 'button';
+      add.addEventListener('click', () => openListForm(section, null));
+      section.append(add);
+    }
+    const status = el('p', 'key-status');
+    status.id = 'listStatus';
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+    if (listFeedback) { status.dataset.kind = listFeedback.kind; status.textContent = listFeedback.text; }
+    section.append(status);
+    box.append(section);
+  }
+
+  function label3(verdict) {
+    const v = LIST_VERDICTS.find(x => x[0] === verdict) || LIST_VERDICTS[0];
+    return t(v[1], v[2]);
+  }
+
+  function field(caption, input, wide) {
+    const l = el('label', wide ? 'wide' : '', caption);
+    l.append(input);
+    return l;
+  }
+
+  function openListForm(section, s) {
+    section.querySelector('.list-form')?.remove();
+    const st = s ? s.list : null;
+    const groups = [...new Set(meta.sources.filter(x => x.list).map(x => x.list.group))];
+    const form = el('form', 'list-form');
+    const name = el('input'); name.type = 'text'; name.required = true; name.maxLength = 60;
+    name.value = s ? s.name : '';
+    name.placeholder = t('z. B. MISP Hashwerte', 'e.g. MISP hashes');
+    const url = el('input'); url.type = 'url'; url.required = true; url.maxLength = 2048;
+    url.value = st ? st.url : '';
+    url.placeholder = 'http://10.0.0.20/blockliste/Hashwerte.txt';
+    const group = el('input'); group.type = 'text'; group.maxLength = 40;
+    group.value = st ? st.group : (groups[0] || '');
+    group.placeholder = 'misp';
+    const dl = el('datalist'); dl.id = 'listGroups';
+    groups.forEach(g => { const o = el('option'); o.value = g; dl.append(o); });
+    group.setAttribute('list', 'listGroups');
+    const verdict = el('select');
+    LIST_VERDICTS.forEach(([v]) => { const o = el('option', '', label3(v)); o.value = v; verdict.append(o); });
+    verdict.value = st ? st.verdict : 'malicious';
+    const refresh = el('input'); refresh.type = 'number'; refresh.min = 1; refresh.max = 1440; refresh.required = true;
+    refresh.value = st ? st.refresh_minutes : 15;
+    form.append(
+      field(t('Name', 'Name'), name),
+      field(t('Gruppe', 'Group'), group),
+      field(t('Adresse der Textdatei', 'Address of the text file'), url, true),
+      field(t('Einstufung bei Treffer', 'Assessment on match'), verdict),
+      field(t('Neu laden alle (Minuten)', 'Reload every (minutes)'), refresh),
+      dl,
+    );
+    const buttons = el('div', 'copy-row wide');
+    const save = el('button', 'btn primary', t('Laden und speichern', 'Load and save'));
+    const cancel = el('button', 'btn ghost', t('Abbrechen', 'Cancel'));
+    cancel.type = 'button';
+    cancel.addEventListener('click', () => form.remove());
+    buttons.append(save, cancel);
+    form.append(buttons);
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const body = { id: s ? s.id.replace(/^liste-/, '') : '', name: name.value, url: url.value, group: group.value, verdict: verdict.value, refresh_minutes: Number(refresh.value) };
+      await listRequest('lists', 'PUT', body, null);
+    });
+    section.insertBefore(form, $('listStatus'));
+    showListStatus('', '');
+    name.focus();
+  }
+
+  async function listRequest(path, method, body, done) {
+    if (listBusy) return;
+    listBusy = true;
+    const box = $('sourcesList');
+    box.querySelectorAll('button').forEach(b => { b.disabled = true; });
+    showListStatus('pending', body ? t('Liste wird geladen und geprüft …', 'Loading and checking the list …') : '');
+    try {
+      const res = await api(path, method, body);
+      listFeedback = { kind: 'ok', text: done || `${body.name}: ${t('gespeichert', 'saved')}, ${res.entries} ${res.entries === 1 ? t('Eintrag erkannt', 'entry recognized') : t('Einträge erkannt', 'entries recognized')}` };
+      meta = await api('meta');
+      applyMeta();
+      renderSources();
+    } catch (error) {
+      if (error.status === 401) { location.reload(); return; }
+      showListStatus('error', message(error.message, error.code));
+    } finally {
+      listBusy = false;
+      box.querySelectorAll('button').forEach(b => { b.disabled = false; });
+    }
   }
 
   // --- Export ------------------------------------------------------------
@@ -504,7 +694,7 @@
       const a = it.assessment;
       const base = [it.indicator.type, it.indicator.defanged, fileLabel(it), label(LEVELS, a.level), message(a.confidence) || '', message(a.action, a.action_code)];
       if (!it.results.length) lines.push([...base, '', '', '', '', '']);
-      it.results.forEach((r) => lines.push([...base, r.name, label(STATES, r.status) || 'OK', label(VERDICTS, r.verdict) || '', message(r.summary || r.error) || '', r.link || '']));
+      it.results.forEach((r) => lines.push([...base, sourceName(r.name), label(STATES, r.status) || 'OK', label(VERDICTS, r.verdict) || '', message(r.summary || r.error) || '', r.link || '']));
     });
     return '﻿' + lines.map((l) => l.map(csvCell).join(';')).join('\r\n');
   }
@@ -519,7 +709,7 @@
       if (it.results.length) {
         out.push('', t('| Quelle | Ergebnis | Details |', '| Source | Result | Details |'), '|---|---|---|');
         const esc = (s) => String(s || '').replace(/\|/g, '\\|').replace(/\n/g, ' ');
-        it.results.forEach((r) => out.push(`| ${esc(r.name)} | ${esc(label(VERDICTS, r.verdict) || label(STATES, r.status))} | ${esc(message(r.summary || r.error))} |`));
+        it.results.forEach((r) => out.push(`| ${esc(sourceName(r.name))} | ${esc(label(VERDICTS, r.verdict) || label(STATES, r.status))} | ${esc(message(r.summary || r.error))} |`));
       }
       out.push('');
     });
@@ -570,6 +760,9 @@
   });
   $('sourcesBtn').addEventListener('click', async () => {
     await refreshMeta();
+    // Alte Rückmeldungen gehören zum letzten Öffnen des Fensters.
+    for (const k of Object.keys(keyFeedback)) delete keyFeedback[k];
+    listFeedback = null;
     renderSources();
     $('sourcesDialog').showModal();
   });
@@ -600,7 +793,7 @@
   function reasonText(reason, item) {
     for (const result of item.results) {
       if (reason === result.name + ': ' + result.summary) {
-        return result.name + ': ' + message(result.summary);
+        return sourceName(result.name) + ': ' + message(result.summary);
       }
     }
     return message(reason);

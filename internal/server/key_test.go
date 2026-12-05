@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -113,5 +114,32 @@ func TestWebKeyRemovalRestoresEnvKey(t *testing.T) {
 	}
 	if w := authenticatedRequest(s, "PUT", "/api/key", local, `{"name":"otx","value":""}`, nil); w.Code != 400 {
 		t.Fatalf("Entfernen ohne Web-Key: %d", w.Code)
+	}
+}
+
+func TestWhitespaceKeyKeepsWebKey(t *testing.T) {
+	s, _, dir := keyServer(t, statusTransport{200}, map[string]string{"otx": "env-key"})
+	if w := authenticatedRequest(s, "PUT", "/api/key", local, `{"name":"otx","value":"web-key"}`, nil); w.Code != 200 {
+		t.Fatalf("speichern: %d %s", w.Code, w.Body.String())
+	}
+	before, _ := os.ReadFile(filepath.Join(dir, "keys.json"))
+	for _, value := range []string{" ", "   ", "\t", "   "} {
+		body, _ := json.Marshal(map[string]string{"name": "otx", "value": value})
+		w := authenticatedRequest(s, "PUT", "/api/key", local, string(body), nil)
+		if w.Code != 400 || !strings.Contains(w.Body.String(), "key_empty") {
+			t.Fatalf("%q: %d %s", value, w.Code, w.Body.String())
+		}
+		after, _ := os.ReadFile(filepath.Join(dir, "keys.json"))
+		if engineKey(s, "otx") != "web-key" || string(after) != string(before) {
+			t.Fatalf("%q hat den Web-Key verändert: aktiv %q, Datei %s", value, engineKey(s, "otx"), after)
+		}
+	}
+	// Ausdrückliches Entfernen stellt den Key aus der .env wieder her.
+	if w := authenticatedRequest(s, "PUT", "/api/key", local, `{"name":"otx","remove":true}`, nil); w.Code != 200 || engineKey(s, "otx") != "env-key" {
+		t.Fatalf("entfernen: %d %s, Key %q", w.Code, w.Body.String(), engineKey(s, "otx"))
+	}
+	// Entfernen mit Wert ist widersprüchlich.
+	if w := authenticatedRequest(s, "PUT", "/api/key", local, `{"name":"otx","value":"x","remove":true}`, nil); w.Code != 400 {
+		t.Fatalf("entfernen mit Wert: %d", w.Code)
 	}
 }

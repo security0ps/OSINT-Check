@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="OSINT-Check">
+  <rect width="64" height="64" rx="14" fill="#070a11"/>
+  <path d="M32 32 L47.2 11.3 A25.6 25.6 0 0 1 57.1 27.6 Z" fill="#154170"/>
+  <circle cx="32" cy="32" r="18.5" fill="none" stroke="#3e98fe" stroke-width="1.5"/>
+  <circle cx="32" cy="32" r="9.7" fill="none" stroke="#3e98fe" stroke-width="1.5"/>
+  <circle cx="32" cy="32" r="26.6" fill="none" stroke="#3e98fe" stroke-width="3.2"/>
+  <path d="M32 32 L47.2 11.3" stroke="#3e98fe" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="32" cy="32" r="2.8" fill="#3e98fe"/>
+  <circle cx="20.6" cy="23.8" r="2.3" fill="#3e98fe"/>
+  <circle cx="41.8" cy="43" r="2.3" fill="#3e98fe"/>
+</svg>

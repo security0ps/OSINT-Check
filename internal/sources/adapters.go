@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -152,35 +153,48 @@ func checkAbuseIPDB(ctx context.Context, c *Client, key string, in ioc.Indicator
 	if err := httpError(code); err != nil {
 		return Finding{}, err
 	}
+	// Pflichtfelder als Zeiger, damit ein fehlendes Feld nicht als 0 und
+	// damit als „sauber“ gilt. Ein echter Score 0 bleibt gültig.
 	var r struct {
-		Data struct {
-			Score    int    `json:"abuseConfidenceScore"`
-			Reports  int    `json:"totalReports"`
-			Users    int    `json:"numDistinctUsers"`
-			Country  string `json:"countryCode"`
-			Usage    string `json:"usageType"`
-			ISP      string `json:"isp"`
-			Domain   string `json:"domain"`
-			IsTor    bool   `json:"isTor"`
-			LastSeen string `json:"lastReportedAt"`
+		Data *struct {
+			IP       *string `json:"ipAddress"`
+			Score    *int    `json:"abuseConfidenceScore"`
+			Reports  *int    `json:"totalReports"`
+			Users    int     `json:"numDistinctUsers"`
+			Country  string  `json:"countryCode"`
+			Usage    string  `json:"usageType"`
+			ISP      string  `json:"isp"`
+			Domain   string  `json:"domain"`
+			IsTor    bool    `json:"isTor"`
+			LastSeen string  `json:"lastReportedAt"`
 		} `json:"data"`
 	}
 	if err := decode(data, &r); err != nil {
 		return Finding{}, err
 	}
 	d := r.Data
+	if d == nil || d.IP == nil || d.Score == nil || d.Reports == nil {
+		return Finding{}, errIncomplete
+	}
+	if !sameIP(*d.IP, in.Value) {
+		return Finding{}, errors.New("Antwort des Dienstes gehört zu einer anderen IP")
+	}
+	score, reports := *d.Score, *d.Reports
+	if score < 0 || score > 100 || reports < 0 {
+		return Finding{}, errIncomplete
+	}
 	f := Finding{Link: "https://www.abuseipdb.com/check/" + in.Value}
 	switch {
-	case d.Score >= 70:
+	case score >= 70:
 		f.Verdict = Malicious
-	case d.Score >= 40:
+	case score >= 40:
 		f.Verdict = Suspicious
-	case d.Score > 0 || d.Reports > 0:
+	case score > 0 || reports > 0:
 		f.Verdict = Weak
 	default:
 		f.Verdict = Clean
 	}
-	f.Summary = fmt.Sprintf("Abuse-Score %d/100 aus %d Meldungen", d.Score, d.Reports)
+	f.Summary = fmt.Sprintf("Abuse-Score %d/100 aus %d Meldungen", score, reports)
 	f.Details = addKV(f.Details, "Melder", nonZero(d.Users))
 	f.Details = addKV(f.Details, "ISP", d.ISP)
 	f.Details = addKV(f.Details, "Nutzungsart", d.Usage)
@@ -195,6 +209,16 @@ func checkAbuseIPDB(ctx context.Context, c *Client, key string, in ioc.Indicator
 		f.Warnings = append(f.Warnings, "CDN-Adresse: Eine Blockade kann viele legitime Websites treffen")
 	}
 	return f, nil
+}
+
+// errIncomplete steht für eine Antwort mit HTTP 200, der Pflichtangaben
+// fehlen. Sie ergibt einen Fehler der Quelle statt einer Einstufung.
+var errIncomplete = errors.New("Antwort des Dienstes ist unvollständig")
+
+func sameIP(a, b string) bool {
+	x, err1 := netip.ParseAddr(strings.TrimSpace(a))
+	y, err2 := netip.ParseAddr(strings.TrimSpace(b))
+	return err1 == nil && err2 == nil && x.Unmap() == y.Unmap()
 }
 
 // --- urlscan.io ---------------------------------------------------------

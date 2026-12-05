@@ -17,6 +17,8 @@ type Config struct {
 	DisabledSources []string                 `json:"disabled_sources"`
 	Limits          map[string]sources.Limit `json:"limits"`
 	Password        string                   `json:"password,omitempty"`
+	// LocalLists sind eigene Blocklisten (z. B. MISP-Exporte) im Firmennetz.
+	LocalLists []sources.ListConfig `json:"local_lists"`
 }
 
 // Umgebungsvariablen haben Vorrang vor der Datei (praktisch für Docker).
