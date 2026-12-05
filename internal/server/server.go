@@ -85,6 +85,8 @@ func New(eng *engine.Engine, opt Options) *Server {
 	s.mux.HandleFunc("GET /api/meta", s.handleMeta)
 	s.mux.HandleFunc("POST /api/setup", s.handleSetup)
 	s.mux.HandleFunc("PUT /api/key", s.auth(s.handleKey))
+	s.mux.HandleFunc("PUT /api/lists", s.auth(s.handleListPut))
+	s.mux.HandleFunc("DELETE /api/lists/{id}", s.auth(s.handleListDelete))
 	s.mux.HandleFunc("POST /api/login", s.handleLogin)
 	s.mux.HandleFunc("POST /api/logout", s.handleLogout)
 	s.mux.HandleFunc("POST /api/check", s.auth(s.handleCheck))
@@ -381,16 +383,31 @@ type sourceInfo struct {
 	UsedToday  int           `json:"used_today"`
 	License    string        `json:"license"`
 	Signup     string        `json:"signup"`
+	// List beschreibt eigene Listen, WebList markiert in der Oberfläche
+	// angelegte Listen, die sich dort ändern lassen.
+	List    *sources.ListStatus `json:"list,omitempty"`
+	WebList bool                `json:"web_list,omitempty"`
 }
 
 func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"auth_required": true, "setup_required": s.setupRequired(), "authenticated": s.authed(r), "demo": false, "team": true, "max_indicators": engine.MaxIndicators}
 	if s.authed(r) {
 		list := []sourceInfo{}
+		web := map[string]bool{}
+		if s.opt.Credentials != nil {
+			for _, l := range s.opt.Credentials.WebLists() {
+				web[sources.ListIDPrefix+l.ID] = true
+			}
+		}
 		for _, c := range s.eng.Sources() {
-			list = append(list, sourceInfo{ID: c.Source.ID, Name: c.Source.Name, KeyName: c.Source.KeyName,
+			info := sourceInfo{ID: c.Source.ID, Name: c.Source.Name, KeyName: c.Source.KeyName,
 				Configured: c.Source.KeyName == "" || c.Key != "", Types: c.Source.Types, Limit: c.Source.Limit,
-				UsedToday: c.Limiter.UsedToday(), License: c.Source.License, Signup: c.Source.Signup})
+				UsedToday: c.Limiter.UsedToday(), License: c.Source.License, Signup: c.Source.Signup, WebList: web[c.Source.ID]}
+			if c.Source.ListStatus != nil {
+				st := c.Source.ListStatus()
+				info.List = &st
+			}
+			list = append(list, info)
 		}
 		out["sources"] = list
 		out["editable"] = s.opt.Credentials != nil

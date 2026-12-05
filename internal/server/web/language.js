@@ -108,12 +108,30 @@ const language = (() => {
     "Kein Domainname": "Not a domain name",
     "Registriert": "Registered",
     "Läuft ab": "Expires",
+    "Lokale Liste, die Abfrage bleibt im Firmennetz": "Local list, lookups stay inside the company network",
+    "Nicht auf der lokalen Liste": "Not on the local list",
+    "Steht auf der lokalen Liste": "Listed on the local list",
+    "Steht auf der lokalen Ausnahmeliste": "Listed on the local allowlist",
+    "Interner Wert, nur mit lokalen Listen geprüft": "Internal indicator, checked against local lists only",
+    "Antwort des Dienstes ist unvollständig": "The service returned an incomplete response",
+    "Antwort des Dienstes gehört zu einer anderen IP": "The service response belongs to a different IP",
+    "Liste enthält keine erkennbaren Werte": "The list contains no recognizable indicators",
+    "Liste": "List",
+    "Treffer über": "Matched via",
+    "Einträge": "Entries",
+    "Stand der Liste": "List updated",
   };
   const codes = {
     "setup_closed": "Setup is closed",
     "setup_denied": "Invalid or already used setup code",
     "password_length": "Use at least 12 characters and at most 1024 bytes",
     "internal": "Internal indicator. It was never sent to external services",
+    "key_empty": "Enter an API key. The saved key stays unchanged",
+    "list_invalid": "Enter a name (at most 60 characters) and an address",
+    "list_managed": "This list is defined in config.json and can only be changed there",
+    "list_limit": "At most 50 own lists",
+    "internal_allowlisted": "Internal indicator, listed on a local allowlist",
+    "internal_local": "Internal indicator, checked against local lists only, no matches",
     "investigate": "Consider blocking and investigate the incident",
     "verify_source": "Consider blocking and verify with a second source",
     "single_source": "Only one source reported this. Review manually before blocking",
@@ -159,6 +177,8 @@ const language = (() => {
     [/^Nicht lesbar: ([\s\S]*)$/, 'Could not read: $1'],
     [/^Neu registriert am (\S+) \((\d+) Tage alt\)$/, 'Newly registered on $1 ($2 days old)'],
     [/^Registriert am (\S+) \((\d+) Tage alt\)$/, 'Registered on $1 ($2 days old)'],
+    [/^Lokale Liste (.+) ist nicht erreichbar, verwendet wird der Stand von (.+)$/, 'Local list $1 is unreachable, using the version from $2'],
+    [/^Liste ist größer als (\d+) MB$/, 'The list is larger than $1 MB'],
   ];
 
   function message(value, code) {
@@ -170,6 +190,7 @@ const language = (() => {
       ['Als Malware-URL gelistet, Status: ', 'Listed as a malware URL, status: '],
       ['Feodo-Liste konnte nicht aktualisiert werden: ', 'Could not update the Feodo list: '],
       ['RDAP-Verzeichnis der IANA konnte nicht geladen werden: ', 'Could not load the IANA RDAP directory: '],
+      ['Lokale Liste konnte nicht geladen werden: ', 'Could not load the local list: '],
     ];
     for (const [de, en] of prefixes) {
       if (value.startsWith(de)) return en + message(value.slice(de.length));

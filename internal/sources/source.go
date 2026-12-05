@@ -71,13 +71,24 @@ type Source struct {
 	Limit   Limit
 	License string // Hinweis zu Gratis-Nutzung
 	Signup  string
-	Check   func(ctx context.Context, c *Client, key string, in ioc.Indicator) (Finding, error)
+	// Local markiert Quellen im eigenen Netz (lokale Listen). Sie prüfen auch
+	// interne Werte, und ihre Ergebnisse werden nicht zwischengespeichert.
+	Local bool
+	// SupportsType ersetzt Types, wenn gesetzt. Lokale Listen werden so nur
+	// für Typen gefragt, die tatsächlich in ihnen stehen.
+	SupportsType func(ioc.Type) bool
+	// ListStatus ist nur bei lokalen Listen gesetzt.
+	ListStatus func() ListStatus
+	Check      func(ctx context.Context, c *Client, key string, in ioc.Indicator) (Finding, error)
 	// Verify prüft einen Key an einer Stelle, die einen gültigen Key verlangt.
 	Verify func(ctx context.Context, c *Client, key string) error
 }
 
 // Supports meldet, ob die Quelle den Typ abfragen kann.
 func (s *Source) Supports(t ioc.Type) bool {
+	if s.SupportsType != nil {
+		return s.SupportsType(t)
+	}
 	for _, x := range s.Types {
 		if x == t {
 			return true

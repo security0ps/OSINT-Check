@@ -25,7 +25,7 @@ import (
 	"osint-check/internal/sources"
 )
 
-var version = "1.4.1"
+var version = "1.5.0"
 
 func main() {
 	trustProxy := flag.Bool("trust-proxy", false, "Dienst läuft hinter eigenem Reverse Proxy, der HTTPS beendet")
@@ -56,7 +56,39 @@ func run(trustProxy bool) error {
 	defer listener.Close()
 
 	var cfgs []*engine.SourceConfig
-	for _, src := range sources.All() {
+	all := sources.All()
+	for _, lc := range cfg.LocalLists {
+		src, err := sources.NewLocalList(lc)
+		if err != nil {
+			return err
+		}
+		for _, other := range all {
+			if other.ID == src.ID {
+				return fmt.Errorf("local_lists: id %q ist doppelt", lc.ID)
+			}
+		}
+		all = append(all, src)
+	}
+	// In der Weboberfläche angelegte Listen. Eine fehlerhafte oder doppelte
+	// Liste verhindert den Start nicht, sie wird nur übersprungen.
+	if credentials != nil {
+	web:
+		for _, lc := range credentials.WebLists() {
+			src, err := sources.NewLocalList(lc)
+			if err != nil {
+				log.Printf("Lokale Liste %s aus der Weboberfläche übersprungen: %v", lc.ID, err)
+				continue
+			}
+			for _, other := range all {
+				if other.ID == src.ID {
+					log.Printf("Lokale Liste %s aus der Weboberfläche übersprungen: id auch in der config.json", lc.ID)
+					continue web
+				}
+			}
+			all = append(all, src)
+		}
+	}
+	for _, src := range all {
 		if cfg.Disabled(src.ID) {
 			continue
 		}

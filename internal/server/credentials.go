@@ -35,11 +35,13 @@ type Credentials struct {
 	keys     map[string]string
 	base     map[string]string // Keys aus .env oder config.json
 	keyOp    sync.Mutex        // Key-Änderungen nacheinander, inklusive Test
+	lists    []sources.ListConfig
+	listOp   sync.Mutex // Listen-Änderungen nacheinander, inklusive Probeabruf
 }
 
 func OpenCredentials(dir string, existingPassword string) (*Credentials, error) {
 	c := &Credentials{dir: dir, keys: make(map[string]string)}
-	for name, dest := range map[string]any{"password.json": &c.password, "keys.json": &c.keys} {
+	for name, dest := range map[string]any{"password.json": &c.password, "keys.json": &c.keys, "lists.json": &c.lists} {
 		data, err := os.ReadFile(filepath.Join(dir, name))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -169,11 +171,27 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 // Sonst bleibt der bisherige Key aktiv. Änderungen laufen nacheinander und
 // landen im Log, der Key selbst nie.
 func (s *Server) handleKey(w http.ResponseWriter, r *http.Request) {
-	var body struct{ Name, Value string }
+	var body struct {
+		Name   string `json:"name"`
+		Value  string `json:"value"`
+		Remove bool   `json:"remove"`
+	}
 	if !readJSON(w, r, &body) {
 		return
 	}
+	// Entfernen nur ausdrücklich (remove) oder mit wirklich leerem Wert wie in
+	// älteren Versionen. Ein Wert aus Leerzeichen ist ein Speicherversuch ohne
+	// Key und wird abgelehnt, damit er den gespeicherten Key nicht löscht.
+	raw := body.Value
 	body.Value = strings.TrimSpace(body.Value)
+	if body.Remove && raw != "" {
+		writeError(w, 400, "invalid_request", "Ungültige Anfrage")
+		return
+	}
+	if !body.Remove && raw != "" && body.Value == "" {
+		writeError(w, 400, "key_empty", "Bitte einen API-Key eingeben. Der gespeicherte Key bleibt unverändert")
+		return
+	}
 	valid := false
 	for _, source := range s.eng.Sources() {
 		if body.Name != "" && source.Source.KeyName == body.Name {
@@ -237,6 +255,13 @@ func (s *Server) handleKey(w http.ResponseWriter, r *http.Request) {
 		log.Printf("API-Key für %s in der Weboberfläche geändert und geprüft: %s", body.Name, ip)
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// WebLists liefert die in der Weboberfläche angelegten Listen.
+func (c *Credentials) WebLists() []sources.ListConfig {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]sources.ListConfig{}, c.lists...)
 }
 
 // webKeys liefert die Namen der in der Weboberfläche gespeicherten Keys.

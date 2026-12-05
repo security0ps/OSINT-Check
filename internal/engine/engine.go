@@ -117,6 +117,36 @@ func (e *Engine) Sources() []SourceConfig {
 	return out
 }
 
+// PutSource fügt eine Quelle hinzu oder ersetzt die Quelle mit derselben ID.
+// Laufende Prüfungen arbeiten mit ihrer bisherigen Quelle weiter.
+func (e *Engine) PutSource(cfg *SourceConfig) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for i, s := range e.sources {
+		if s.Source.ID == cfg.Source.ID {
+			e.sources[i] = cfg
+			return
+		}
+	}
+	e.sources = append(e.sources, cfg)
+}
+
+// RemoveSource entfernt eine Quelle. Laufende Prüfungen sind nicht betroffen.
+func (e *Engine) RemoveSource(id string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for i, s := range e.sources {
+		if s.Source.ID == id {
+			e.sources = append(e.sources[:i:i], e.sources[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// Client liefert den HTTP-Client der Engine.
+func (e *Engine) Client() *sources.Client { return e.client }
+
 // SetKey ändert einen API-Key zur Laufzeit.
 func (e *Engine) SetKey(keyName, value string) {
 	e.mu.Lock()
@@ -193,19 +223,19 @@ func (e *Engine) Submit(input string, fresh bool) (*Job, error) {
 	var tasks []task
 	for _, in := range parsed.Indicators {
 		item := &Item{Indicator: in, Results: []Result{}}
-		if !in.Internal {
-			for _, cfg := range cfgs {
-				if !cfg.Source.Supports(in.Type) {
-					continue
-				}
-				r := Result{Source: cfg.Source.ID, Name: cfg.Source.Name, Group: cfg.Source.Group, Status: sources.StatusPending}
-				if cfg.Source.KeyName != "" && cfg.Key == "" {
-					r.Status = sources.StatusNoKey
-				} else {
-					tasks = append(tasks, task{len(job.Items), len(item.Results), cfg})
-				}
-				item.Results = append(item.Results, r)
+		for _, cfg := range cfgs {
+			// Interne Werte gehen nie an externe Dienste, lokale Listen
+			// bleiben im Firmennetz und dürfen sie prüfen.
+			if (in.Internal && !cfg.Source.Local) || !cfg.Source.Supports(in.Type) {
+				continue
 			}
+			r := Result{Source: cfg.Source.ID, Name: cfg.Source.Name, Group: cfg.Source.Group, Status: sources.StatusPending}
+			if cfg.Source.KeyName != "" && cfg.Key == "" {
+				r.Status = sources.StatusNoKey
+			} else {
+				tasks = append(tasks, task{len(job.Items), len(item.Results), cfg})
+			}
+			item.Results = append(item.Results, r)
 		}
 		item.Assessment = Assess(*item, false)
 		job.Items = append(job.Items, item)
@@ -295,7 +325,10 @@ func (e *Engine) watch(ctx context.Context, job *Job) {
 func (e *Engine) runCheck(ctx context.Context, job *Job, item, idx int, cfg SourceConfig, fresh bool) {
 	in := job.Items[item].Indicator
 	key := cfg.Source.ID + "|" + string(in.Type) + "|" + in.Value
-	if !fresh {
+	// Lokale Listen halten ihren eigenen Stand, ein Zwischenspeicher würde
+	// neue Einträge bis zu einer Stunde verdecken.
+	cache := !cfg.Source.Local
+	if !fresh && cache {
 		if c, ok := e.fromCache(key); ok {
 			job.finish(item, idx, Result{Finding: c.finding, Status: sources.StatusOK, Cached: true, CheckedAt: &c.at})
 			return
@@ -315,7 +348,9 @@ func (e *Engine) runCheck(ctx context.Context, job *Job, item, idx int, cfg Sour
 	now := time.Now().UTC()
 	switch {
 	case err == nil:
-		e.toCache(key, finding, now)
+		if cache {
+			e.toCache(key, finding, now)
+		}
 		job.finish(item, idx, Result{Finding: finding, Status: sources.StatusOK, CheckedAt: &now})
 	case errors.Is(err, sources.ErrRateLimited):
 		job.finish(item, idx, Result{Status: sources.StatusLimit, Error: err.Error()})

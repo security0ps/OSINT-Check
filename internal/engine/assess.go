@@ -37,11 +37,38 @@ type Assessment struct {
 func Assess(it Item, final bool) Assessment {
 	a := Assessment{Reasons: []string{}}
 	if it.Indicator.Internal {
+		// Interne Werte prüfen nur lokale Listen. Ohne Treffer bleibt es bei
+		// der Einstufung „Intern“.
+		if len(it.Results) > 0 {
+			b := assessResults(it, final)
+			// „Ohne Treffer“ nur, wenn alle lokalen Listen geantwortet haben.
+			// Fehler, Abbrüche und Teilergebnisse bleiben sichtbar, ebenso
+			// Hinweise auf einen veralteten Listenstand (in b.Reasons).
+			if b.Level == LevelNoFinding && b.ActionCode == "no_hits" && b.Answered == b.Total {
+				b.Level = LevelInternal
+				b.ActionCode = "internal_local"
+				b.Action = "Interner Wert, nur mit lokalen Listen geprüft und ohne Treffer"
+				for _, r := range it.Results {
+					if r.Verdict == sources.Clean {
+						b.ActionCode = "internal_allowlisted"
+						b.Action = "Interner Wert, steht auf einer lokalen Ausnahmeliste"
+					}
+				}
+				return b
+			}
+			b.Reasons = append(b.Reasons, "Interner Wert, nur mit lokalen Listen geprüft")
+			return b
+		}
 		a.Level = LevelInternal
 		a.ActionCode = "internal"
 		a.Action = "Interner Wert, wurde nicht an externe Dienste gesendet"
 		return a
 	}
+	return assessResults(it, final)
+}
+
+func assessResults(it Item, final bool) Assessment {
+	a := Assessment{Reasons: []string{}}
 	mal, susp, weak, clean := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	running := false
 	var warnings []string
