@@ -1,6 +1,7 @@
 # OSINT-Check
 
 Checks URLs, hashes, IPs, domains, local files and emails (.eml) against several threat intelligence services in parallel. The web interface (German and English) runs with Docker Compose behind Caddy.
+
 ![File check: two local files are hashed in the browser; one hash is flagged as malicious by several sources, the other has no findings (example data)](docs/images/screenshot-files.png)
 
 ```text
