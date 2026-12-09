@@ -93,7 +93,7 @@ func (s *Server) handleListPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.eng.PutSource(&engine.SourceConfig{Source: src, Limiter: engine.NewLimiter(src.Limit)})
-	log.Printf("Lokale Liste %s (%s) in der Weboberfläche gespeichert, %d Einträge: %s", lc.ID, lc.URL, entries, ip)
+	log.Printf("Lokale Liste %s (%s) in der Weboberfläche gespeichert, %d Einträge: %s", lc.ID, sources.SafeHost(lc.URL), entries, ip)
 	writeJSON(w, 200, map[string]any{"ok": true, "id": lc.ID, "entries": entries})
 }
 

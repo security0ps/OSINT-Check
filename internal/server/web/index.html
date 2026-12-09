@@ -27,11 +27,16 @@
     <section class="panel input-panel" aria-labelledby="inputTitle">
       <h1 id="inputTitle"><span data-en="Check indicators">Indikatoren prüfen</span></h1>
       <p class="hint"><span data-en="URLs, hashes, IPs, domains or email addresses, including defanged values such as hxxp://evil[.]com. Up to">URLs, Hashes, IPs, Domains oder E-Mail-Adressen, gern auch entschärft wie hxxp://evil[.]com. Bis zu</span> <span id="maxItems">100</span> <span data-en="indicators per check.">Werte pro Prüfung.</span></p>
-      <textarea id="input" spellcheck="false" autocomplete="off" data-en-label="Indicators, one per line" aria-label="Indikatoren, einer pro Zeile" placeholder="https://verdaechtig.example/login&#10;44d88612fea8a8f36de82e1278abb02f&#10;203.0.113.7"></textarea>
+      <textarea id="input" spellcheck="false" autocomplete="off" data-en-label="Indicators, one per line" aria-label="Indikatoren, einer pro Zeile" placeholder="https://phishing.example/login&#10;44d88612fea8a8f36de82e1278abb02f&#10;203.0.113.7"></textarea>
       <div class="file-row">
         <button id="fileBtn" class="btn" type="button"><span data-en="Choose files">Dateien wählen</span></button>
         <span class="hint small"><span data-en="or drop them here">oder hierher ziehen</span></span>
         <input id="fileInput" type="file" multiple hidden>
+      </div>
+      <div class="file-row">
+        <button id="mailBtn" class="btn" type="button"><span data-en="Analyze email …">Mail analysieren …</span></button>
+        <span class="hint small"><span data-en="or drop an .eml file here">oder .eml-Datei hierher ziehen</span></span>
+        <input id="mailInput" type="file" accept=".eml,message/rfc822" hidden>
       </div>
       <p id="fileStatus" class="hint small" role="status" hidden></p>
       <div class="input-row">
@@ -42,6 +47,7 @@
         <button id="cancelBtn" class="btn" type="button" hidden><span data-en="Cancel">Abbrechen</span></button>
       </div>
       <p class="hint small"><span data-en="Files stay in your browser. Only their hashes are checked. Internal addresses are never sent. No new scans are started.">Dateien werden nicht hochgeladen: Der Hash entsteht hier im Browser, nur er wird geprüft. Interne Adressen werden nicht übertragen. Neue Scans werden nicht gestartet.</span></p>
+      <p class="hint small"><span data-en="Emails (.eml) are sent to this OSINT-Check server, analyzed in memory only and not stored. Only domains, IPs and hashes leave it, full URLs only if you select them.">Mails (.eml) gehen zur Analyse an diesen OSINT-Check-Server, werden nur im Arbeitsspeicher zerlegt und nicht gespeichert. Nach außen gehen nur Domains, IPs und Hashes, vollständige URLs nur nach Auswahl.</span></p>
       <p id="formError" class="error" role="alert" hidden></p>
     </section>
 
@@ -54,9 +60,10 @@
           <button class="btn ghost" data-export="md" type="button"><span data-en="Report">Bericht</span></button>
         </div>
       </div>
-      <div id="progress" class="progress" hidden><div id="progressBar"></div></div>
+      <div id="progress" class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Fortschritt der Prüfung" data-en-label="Check progress" hidden><div id="progressBar"></div></div>
       <p id="summary" class="summary" aria-live="polite" hidden></p>
       <div id="notices"></div>
+      <section id="mailCard" class="panel mail-card" aria-labelledby="mailTitle" hidden></section>
       <div id="empty" class="empty">
         <p class="empty-title"><span data-en="No checks yet">Noch keine Prüfung</span></p>
         <p><span data-en="Enter indicators and select “Check” or press Ctrl+Enter.">Füge links Werte ein und starte mit „Prüfen“ oder Strg+Enter.</span></p>
@@ -64,6 +71,12 @@
       <div id="items"></div>
     </section>
   </main>
+  <!-- Erst nach der Anmeldung sichtbar: Version und Verweis auf das öffentliche Repo -->
+  <footer id="appFooter" class="footer" hidden>
+    <span id="footerVersion"></span>
+    <a href="https://github.com/security0ps/OSINT-Check" target="_blank" rel="noopener noreferrer">GitHub</a>
+    <a href="https://github.com/security0ps/OSINT-Check#readme" target="_blank" rel="noopener noreferrer"><span data-en="Documentation">Anleitung</span></a>
+  </footer>
 
   <section id="login" class="login" hidden>
     <form id="loginForm" class="panel">
@@ -83,9 +96,9 @@
     </form>
   </section>
 
-  <dialog id="sourcesDialog">
+  <dialog id="sourcesDialog" aria-labelledby="sourcesTitle">
     <form method="dialog" class="dialog-head">
-      <h2><span data-en="Sources and API keys">Quellen und API-Keys</span></h2>
+      <h2 id="sourcesTitle"><span data-en="Sources and API keys">Quellen und API-Keys</span></h2>
       <button class="btn ghost" data-en-label="Close" aria-label="Schließen"><span data-en="Close">Schließen</span></button>
     </form>
     <p id="licenseNote" class="note"><span data-en="Most services restrict commercial use of their free plans. Check their terms before using this tool at work.">Die Gratis-Zugänge der meisten Dienste sind nicht für kommerzielle Nutzung gedacht. Prüfe die Bedingungen, bevor du das Tool im Unternehmen einsetzt.</span></p>

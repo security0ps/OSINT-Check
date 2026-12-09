@@ -19,6 +19,15 @@ type Config struct {
 	Password        string                   `json:"password,omitempty"`
 	// LocalLists sind eigene Blocklisten (z. B. MISP-Exporte) im Firmennetz.
 	LocalLists []sources.ListConfig `json:"local_lists"`
+	// MailDKIM schaltet die eigene DKIM-/DMARC-Prüfung hochgeladener Mails
+	// ab (false). Sie fragt Schlüssel und DMARC-Eintrag der Absenderdomain
+	// per DNS ab. Standard: an.
+	MailDKIM *bool `json:"mail_dkim,omitempty"`
+}
+
+// MailDKIMEnabled meldet, ob die eigene DKIM-Prüfung läuft.
+func (c *Config) MailDKIMEnabled() bool {
+	return c.MailDKIM == nil || *c.MailDKIM
 }
 
 // Umgebungsvariablen haben Vorrang vor der Datei (praktisch für Docker).

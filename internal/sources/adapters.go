@@ -62,8 +62,8 @@ func checkVT(ctx context.Context, c *Client, key string, in ioc.Indicator) (Find
 		return Finding{}, err
 	}
 	var r struct {
-		Data struct {
-			Attributes struct {
+		Data *struct {
+			Attributes *struct {
 				Stats struct {
 					Malicious  int `json:"malicious"`
 					Suspicious int `json:"suspicious"`
@@ -85,6 +85,11 @@ func checkVT(ctx context.Context, c *Client, key string, in ioc.Indicator) (Find
 	}
 	if err := decode(data, &r); err != nil {
 		return Finding{}, err
+	}
+	// Ohne data.attributes ist die Antwort unbrauchbar, das ist keine
+	// Entwarnung, sondern ein Fehler der Quelle.
+	if r.Data == nil || r.Data.Attributes == nil {
+		return Finding{}, errors.New("Antwort des Dienstes hat ein unerwartetes Format")
 	}
 	a := r.Data.Attributes
 	s := a.Stats

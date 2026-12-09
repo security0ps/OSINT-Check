@@ -20,8 +20,26 @@
   let job = null;
   let jobId = null;
   let timer = null;
+  // Jeder neue Ergebnisstand (neue Prüfung, neue Mail) bekommt eine eigene
+  // Generation. Antworten und Pollschleifen einer älteren Generation werden
+  // verworfen, so landen nie Ergebnisse einer früheren Mail beim neuen Fall.
+  let gen = 0;
+  let running = false; // Prüfung läuft (vom Start bis zum Ende des Jobs)
+  let upload = null; // laufender Mail-Upload: { ctrl }
   const rows = new Map();
-  const fileNames = new Map(); // SHA-256 -> Dateinamen, bleiben im Browser
+  // Dateinamen bleiben im Browser. Beim Hashen landen sie in pendingFiles; mit
+  // dem Start einer Prüfung gehören sie zum Fall (caseFiles) und nur für die
+  // Hashes, die wirklich geprüft werden. Ein neuer Fall beginnt leer, so
+  // übernimmt ein gleicher Hash nie Namen aus einem früheren Fall.
+  const pendingFiles = new Map(); // SHA-256 -> Dateinamen, noch keinem Fall zugeordnet
+  let caseFiles = new Map(); // SHA-256 -> Dateinamen des aktuellen Falls
+  // Ein Fall kann aus mehreren Jobs bestehen (zusätzlich gewählte URLs).
+  // prior hält die abgeschlossenen, live den laufenden; job ist die
+  // zusammengeführte Sicht für Anzeige und Export.
+  let prior = [];
+  let live = null;
+  let cancelWanted = -1; // Generation, für die Abbrechen vor der Job-ID gedrückt wurde
+  let caseStarted = null; // Zeitpunkt des Fallbeginns
   let hashing = null;
 
   function label(labels, key) {
@@ -81,6 +99,9 @@
 
   function applyMeta() {
     $('logoutBtn').hidden = !meta.auth_required;
+    // Fußzeile nur mit Version, also nur angemeldet (/api/meta liefert sie erst dann)
+    $('appFooter').hidden = !meta.version;
+    $('footerVersion').textContent = meta.version ? `OSINT-Check ${meta.version}` : '';
     $('sourcesBtn').hidden = false;
     $('maxItems').textContent = meta.max_indicators;
     const active = meta.sources.filter((s) => s.configured).length;
@@ -90,31 +111,81 @@
 
   // --- Prüfung -----------------------------------------------------------
 
+  const busy = () => running || !!upload || !!hashing;
+
   async function start() {
+    if (busy()) return;
     const input = $('input').value.trim();
     showError('');
     if (!input) { showError('Bitte mindestens einen Wert eingeben.'); $('input').focus(); return; }
+    const g = resetCase();
+    const values = input.split(/\s+/);
+    values.forEach((v) => { if (pendingFiles.has(v)) caseFiles.set(v, pendingFiles.get(v)); });
+    pendingFiles.clear();
+    await runCheck(input, g);
+  }
+
+  // resetResults leert alle Ergebnisse an einer Stelle und beginnt eine neue
+  // Generation. Die Mail bleibt erhalten (z. B. für zusätzlich gewählte URLs).
+  function resetResults() {
+    gen++;
+    clearTimeout(timer);
+    timer = null;
+    job = null;
+    live = null;
+    prior = [];
+    jobId = null;
+    caseStarted = new Date();
+    rows.clear();
+    groups.clear();
+    mailDeferred = [];
+    $('items').replaceChildren();
+    $('notices').replaceChildren();
+    $('summary').hidden = true;
+    $('exportBar').hidden = !mail; // eine Mailanalyse ist auch ohne Prüfung exportierbar
+    $('empty').hidden = false;
+    return gen;
+  }
+
+  // resetCase beginnt einen ganz neuen Fall: Ergebnisse und Mail.
+  function resetCase() {
+    const g = resetResults();
+    clearMail();
+    caseFiles = new Map();
+    return g;
+  }
+
+  async function runCheck(input, g) {
     setRunning(true);
     try {
       const first = await api('check', 'POST', { input, fresh: $('fresh').checked });
-      rows.clear();
-      $('items').replaceChildren();
+      if (g !== gen) { api('jobs/' + first.id, 'DELETE').catch(() => {}); return; }
       jobId = first.id;
       render(first);
-      poll();
+      // Abbrechen wurde gedrückt, bevor die Job-ID da war
+      if (cancelWanted === g) { cancelWanted = -1; await api('jobs/' + first.id, 'DELETE').catch(() => {}); }
+      poll(g, first.id);
     } catch (e) {
+      if (g !== gen) return;
       setRunning(false);
       handleError(e);
     }
   }
 
-  async function poll() {
-    if (!job || job.finished) { setRunning(false); refreshMeta(); return; }
+  // Es läuft immer höchstens eine Pollschleife, und nur für den aktuellen Job.
+  function poll(g, id) {
+    if (g !== gen || id !== jobId) return;
+    if (!live || live.finished) { setRunning(false); refreshMeta(); return; }
+    clearTimeout(timer);
     timer = setTimeout(async () => {
+      timer = null;
       try {
-        render(await api('jobs/' + jobId));
-        poll();
+        const view = await api('jobs/' + id);
+        if (g !== gen || id !== jobId) return;
+        render(view);
+        poll(g, id);
       } catch (e) {
+        if (g !== gen) return;
         setRunning(false);
         handleError(e);
       }
@@ -126,6 +197,8 @@
   }
 
   async function cancel() {
+    if (upload) { upload.ctrl.abort(); return; }
+    if (running && !jobId) { cancelWanted = gen; return; } // Start läuft noch
     if (jobId) await api('jobs/' + jobId, 'DELETE').catch(() => {});
   }
 
@@ -135,11 +208,20 @@
   }
 
   function setRunning(on) {
-    $('checkBtn').disabled = on;
-    $('fileBtn').disabled = on;
+    running = on;
+    updateButtons();
     $('checkBtn').textContent = on ? t('Prüfung läuft …', 'Checking …') : t('Prüfen', 'Check');
-    $('cancelBtn').hidden = !on;
     $('progress').hidden = !on;
+  }
+
+  // updateButtons richtet alle Bedienelemente nach dem aktuellen Zustand aus.
+  function updateButtons() {
+    const b = busy();
+    $('checkBtn').disabled = b;
+    $('fileBtn').disabled = b;
+    $('mailBtn').disabled = b;
+    $('cancelBtn').hidden = !b;
+    if ($('mailMoreBtn')) $('mailMoreBtn').disabled = b || !mailUrls.size;
   }
 
   function showError(msg, code) {
@@ -149,15 +231,120 @@
 
   // --- Darstellung -------------------------------------------------------
 
+  // merged führt die Jobs eines Falls zu einer Sicht zusammen.
+  function merged(view) {
+    const all = [...prior, view];
+    const sum = (k) => all.reduce((n, v) => n + (v[k] || 0), 0);
+    return {
+      ...view,
+      jobs: all.map((v) => v.id),
+      items: all.flatMap((v) => v.items),
+      unknown: all.flatMap((v) => v.unknown),
+      truncated: sum('truncated'),
+      total: sum('total'),
+      done: sum('done'),
+      cancelled: all.some((v) => v.cancelled),
+    };
+  }
+
   function render(view) {
+    live = view;
+    view = merged(view);
     job = view;
     const has = view.items.length > 0;
     $('empty').hidden = has || view.unknown.length > 0;
-    $('exportBar').hidden = !has;
-    $('progressBar').style.width = view.total ? `${Math.round(view.done / view.total * 100)}%` : '100%';
+    $('exportBar').hidden = !has && !mail;
+    const pct = view.total ? Math.round(view.done / view.total * 100) : 100;
+    $('progressBar').style.width = `${pct}%`;
+    $('progress').setAttribute('aria-valuenow', String(pct));
     renderSummary(view);
     renderNotices(view);
     view.items.forEach((item, i) => renderItem(item, i));
+    renderGroups(view);
+  }
+
+  // --- Gruppen der Ergebnisse einer Mail ----------------------------------
+  // Bei Mails landen schnell 40 Domains in der Liste. Die Ergebnisse werden
+  // deshalb nach Herkunft gruppiert, jede Gruppe lässt sich einklappen.
+
+  const GROUPS = [
+    ['attachments', ['Anhänge', 'Attachments']],
+    ['sender', ['Absender und Server', 'Sender and server']],
+    ['links', ['Domains aus Links', 'Domains from links']],
+    ['urls', ['Vollständige URLs', 'Full URLs']],
+    ['other', ['Weitere Werte', 'Other indicators']],
+  ];
+  const LEVEL_ORDER = ['malicious', 'suspicious', 'pending', 'unchecked', 'no_finding', 'internal'];
+  const groups = new Map(); // Gruppe -> { root, title, info, body }
+  const groupOpen = {}; // Gruppe -> vom Nutzer gewählt, gilt für dieselbe Mail
+
+  function itemGroup(item) {
+    if (!mail) return null;
+    const type = item.indicator.type;
+    const origin = mailOrigins.get(item.indicator.value) || '';
+    if (type === 'md5' || type === 'sha1' || type === 'sha256') return 'attachments';
+    if (type === 'url') return 'urls';
+    if (/Absender|Antwortadresse|Return-Path|Einliefernder Server/.test(origin)) return 'sender';
+    if (origin.startsWith('Link')) return 'links';
+    return 'other';
+  }
+
+  function groupBox(key) {
+    let g = groups.get(key);
+    if (g) return g;
+    const root = el('details', 'result-group');
+    root.dataset.group = key;
+    const sum = el('summary');
+    const title = el('span', 'mail-section-title');
+    const info = el('span', 'mail-section-info');
+    sum.append(title, info);
+    const body = el('div', 'result-group-body');
+    root.append(sum, body);
+    root.addEventListener('toggle', () => {
+      // Vom Programm ausgelöst: einmal überspringen, danach zählt jeder Klick.
+      if (root.dataset.auto === root.open.toString()) { delete root.dataset.auto; return; }
+      groupOpen[key] = root.open;
+    });
+    g = { root, title, info, body };
+    groups.set(key, g);
+    // Gruppen in fester Reihenfolge einsortieren.
+    const order = GROUPS.map(([k]) => k);
+    const next = [...groups.keys()].filter((k) => order.indexOf(k) > order.indexOf(key)).map((k) => groups.get(k).root).find((n) => n.isConnected);
+    $('items').insertBefore(root, next || null);
+    return g;
+  }
+
+  function renderGroups(view) {
+    if (!mail) return;
+    const members = new Map();
+    view.items.forEach((item, i) => {
+      const key = itemGroup(item);
+      if (!members.has(key)) members.set(key, []);
+      members.get(key).push([item, i]);
+    });
+    for (const [key, labels] of GROUPS) {
+      const list = members.get(key);
+      if (!list) continue;
+      const g = groupBox(key);
+      g.title.textContent = `${t(...labels)} (${list.length})`;
+      g.info.replaceChildren();
+      const counts = {};
+      list.forEach(([item]) => { counts[item.assessment.level] = (counts[item.assessment.level] || 0) + 1; });
+      LEVEL_ORDER.filter((l) => counts[l]).forEach((l) => {
+        const pill = el('span', 'pill', `${counts[l]} ${label(LEVELS, l)}`);
+        pill.dataset.kind = l === 'malicious' ? 'bad' : l === 'suspicious' ? 'warn' : 'neutral';
+        g.info.append(pill);
+      });
+      // Treffer zuerst, sonst Reihenfolge der Mail.
+      list.sort((a, b) => LEVEL_ORDER.indexOf(a[0].assessment.level) - LEVEL_ORDER.indexOf(b[0].assessment.level) || a[1] - b[1]);
+      list.forEach(([, i]) => g.body.append(rows.get(i).root));
+      // Ohne Entscheidung des Nutzers: auf bei Treffern oder kurzen Listen.
+      const open = Object.hasOwn(groupOpen, key) ? groupOpen[key] : Boolean(counts.malicious || counts.suspicious) || list.length < COLLAPSE_FROM;
+      if (g.root.open !== open) {
+        g.root.dataset.auto = open.toString();
+        g.root.open = open;
+      }
+    }
   }
 
   function renderSummary(view) {
@@ -184,9 +371,21 @@
     box.replaceChildren();
     if (view.unknown.length) box.append(el('p', 'notice', `${t('Nicht erkannt und übersprungen', 'Unrecognized and skipped')}: ${view.unknown.join(', ')}`));
     if (view.truncated) box.append(el('p', 'notice', `${view.truncated} ${t('Werte über dem Limit wurden nicht geprüft.', 'indicators exceeded the limit and were skipped.')}`));
+    renderDeferred(box);
     if (view.items.length && view.items.every((i) => i.results.every((r) => r.status === 'no_key') && !i.indicator.internal)) {
       box.append(el('p', 'notice', t('Für diese Werte ist keine Quelle eingerichtet. Trage unter „Quellen“ API-Keys ein.', 'No source is configured for these indicators. Add API keys under “Sources”.')));
     }
+  }
+
+  // Werte einer Mail über dem Limit: sichtbar mit Liste, nie still weggelassen.
+  function renderDeferred(box) {
+    if (!mail || !mailDeferred.length) return;
+    const d = el('details', 'notice');
+    d.append(el('summary', '', `${mailDeferred.length} ${t('Werte aus der Mail über dem Limit von', 'indicators from the email exceed the limit of')} ${meta.max_indicators} ${t('und wurden nicht geprüft. Gewählte URLs haben Vorrang.', 'and were not checked. Selected URLs take priority.')}`));
+    const ul = el('ul', 'mail-deferred');
+    mailDeferred.forEach((v) => ul.append(el('li', '', `${v.defanged} · ${originText(v.origin)}`)));
+    d.append(ul);
+    box.append(d);
   }
 
   function renderItem(item, i) {
@@ -194,7 +393,7 @@
     if (!row) {
       row = buildRow(i);
       rows.set(i, row);
-      $('items').append(row.root);
+      if (!mail) $('items').append(row.root); // bei Mails ordnet renderGroups die Zeile ein
     }
     const a = item.assessment;
     row.root.dataset.level = a.level;
@@ -207,13 +406,16 @@
   }
 
   function fileLabel(item) {
-    return (fileNames.get(item.indicator.value) || []).join(', ');
+    return (caseFiles.get(item.indicator.value) || []).join(', ');
   }
 
   function metaLine(item) {
     const a = item.assessment;
-    if (a.level === 'internal') return t('Nicht übertragen', 'Never transmitted');
-    const name = fileLabel(item);
+    if (a.level === 'internal') {
+      const origin = originText(mailOrigins.get(item.indicator.value));
+      return (origin ? `${origin} · ` : '') + t('Nicht übertragen', 'Never transmitted');
+    }
+    const name = fileLabel(item) || originText(mailOrigins.get(item.indicator.value));
     const left = `${name ? `${name} · ` : ''}${a.answered} ${t('von', 'of')} ${a.total} ${t('Quellen geantwortet', 'sources responded')}`;
     return a.hits ? `${left}, ${a.hits} ${t('mit Treffer', 'with hits')}` : left;
   }
@@ -249,11 +451,11 @@
     (item.indicator.notes || []).forEach((n) => nodes.push(el('p', 'item-notes', message(n))));
     if (item.results.length) nodes.push(sourceTable(item.results));
     if (!item.indicator.internal) nodes.push(externalLinks(item.indicator));
-    if (navigator.clipboard) {
-      const actions = el('div', 'copy-row');
-      actions.append(copyButton(t('Wert kopieren', 'Copy value'), item.indicator.value), copyButton(t('Entschärft kopieren', 'Copy defanged value'), item.indicator.defanged));
-      nodes.push(actions);
-    }
+    // Kopieren auch ohne Zugriff auf die Zwischenablage anbieten (dann
+    // markiert manualCopy den Wert zum Kopieren per Tastatur).
+    const actions = el('div', 'copy-row');
+    actions.append(copyButton(t('Wert kopieren', 'Copy value'), item.indicator.value), copyButton(t('Entschärft kopieren', 'Copy defanged value'), item.indicator.defanged));
+    nodes.push(actions);
     row.body.replaceChildren(...nodes);
   }
 
@@ -287,7 +489,10 @@
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
     a.addEventListener('click', () => {
-      if (navigator.clipboard) navigator.clipboard.writeText(value).catch(() => {});
+      // Der Link öffnet sich trotzdem; klappt das Kopieren nicht, steht der
+      // Wert markiert daneben.
+      const fail = () => manualCopy(a, value);
+      try { navigator.clipboard.writeText(value).catch(fail); } catch { fail(); }
     });
     return a;
   }
@@ -296,11 +501,32 @@
     const b = el('button', 'btn ghost', label);
     b.type = 'button';
     b.addEventListener('click', async () => {
-      await navigator.clipboard.writeText(text);
-      b.textContent = t('Kopiert', 'Copied');
-      setTimeout(() => { b.textContent = label; }, 1200);
+      try {
+        if (!navigator.clipboard) throw new Error('keine Zwischenablage');
+        await navigator.clipboard.writeText(text);
+        b.textContent = t('Kopiert', 'Copied');
+        setTimeout(() => { b.textContent = label; }, 1200);
+      } catch {
+        manualCopy(b, text);
+      }
     });
     return b;
+  }
+
+  // Ohne Zugriff auf die Zwischenablage (Berechtigung, unsicherer Kontext)
+  // wird der Wert markiert angezeigt, zum Kopieren mit Strg+C oder Cmd+C.
+  function manualCopy(after, text) {
+    let field = after.nextElementSibling;
+    if (!field || !field.classList.contains('manual-copy')) {
+      field = el('input', 'manual-copy');
+      field.readOnly = true;
+      field.setAttribute('aria-label', t('Zum Kopieren markiert', 'Selected for copying'));
+      after.after(field);
+    }
+    field.value = text;
+    field.title = t('Kopieren nicht möglich, bitte mit Strg+C bzw. Cmd+C kopieren', 'Copying failed, press Ctrl+C or Cmd+C');
+    field.focus();
+    field.select();
   }
 
   // Namen eingebauter Quellen, die übersetzt werden. Eigene Listen behalten
@@ -377,15 +603,13 @@
   }
 
   async function hashFiles(files) {
-    if (hashing || !files.length || !$('cancelBtn').hidden) return;
+    if (busy() || !files.length) return;
     const state = { cancelled: false };
     hashing = state;
     const status = $('fileStatus');
     status.hidden = false;
     showError('');
-    $('fileBtn').disabled = true;
-    $('checkBtn').disabled = true;
-    $('cancelBtn').hidden = false;
+    updateButtons();
     const hashes = [];
     const failed = [];
     for (const [i, file] of files.entries()) {
@@ -396,16 +620,14 @@
         });
         if (hash === null) break;
         hashes.push(hash);
-        const names = fileNames.get(hash) || [];
-        if (!names.includes(file.name)) fileNames.set(hash, [...names, file.name]);
+        const names = pendingFiles.get(hash) || [];
+        if (!names.includes(file.name)) pendingFiles.set(hash, [...names, file.name]);
       } catch {
         failed.push(file.name); // z. B. Ordner oder vom Virenscanner gesperrte Datei
       }
     }
     hashing = null;
-    $('fileBtn').disabled = false;
-    $('checkBtn').disabled = false;
-    $('cancelBtn').hidden = true;
+    updateButtons();
     $('fileInput').value = '';
     status.hidden = true;
     if (failed.length) showError(`Nicht lesbar: ${failed.join(', ')}`);
@@ -417,6 +639,331 @@
     const error = $('formError').dataset.message;
     await start();
     if (error && !$('formError').textContent) showError(error);
+  }
+
+  // --- Mail-Analyse ------------------------------------------------------
+
+  const MAIL_MAX = 25 * 1024 * 1024;
+  let mail = null; // Bericht der zuletzt analysierten Mail, bleibt im Browser
+  const mailOrigins = new Map(); // Prüfwert -> Herkunft in der Mail
+  const mailUrls = new Set(); // vollständige URLs, die zusätzlich geprüft werden sollen
+  let mailDeferred = []; // Werte über dem Limit, sichtbar zurückgestellt
+  const isMailFile = (f) => /\.eml$/i.test(f.name) || f.type === 'message/rfc822';
+
+  function clearMail() {
+    mail = null;
+    mailDeferred = [];
+    $('exportBar').hidden = true;
+    mailOrigins.clear();
+    mailUrls.clear();
+    for (const k of Object.keys(mailOpen)) delete mailOpen[k];
+    for (const k of Object.keys(groupOpen)) delete groupOpen[k];
+    $('mailCard').replaceChildren();
+    $('mailCard').hidden = true;
+  }
+
+  // Herkunftsangaben kommen deutsch vom Server.
+  function originText(origin) {
+    if (!origin || language.current !== 'en') return origin || '';
+    return origin.replace(/Weitergeleitete Mail/g, 'forwarded email').replace(/Mailtext/g, 'email body')
+      .replace(/Anhang /g, 'attachment ').replace(/Antwortadresse/g, 'Reply-To').replace(/Einliefernder Server/g, 'delivering server')
+      .replace(/Absender/g, 'sender');
+  }
+
+  async function analyzeMail(file) {
+    // Läuft schon ein Upload, ersetzt die neue Mail ihn. Während einer
+    // Prüfung oder beim Hashen werden keine Mails angenommen.
+    if (running || hashing) return;
+    showError('');
+    $('mailInput').value = '';
+    if (file.size > MAIL_MAX) { showError('Mail ist größer als 25 MB'); return; }
+    if (upload) upload.ctrl.abort();
+    const mine = { ctrl: new AbortController() };
+    upload = mine;
+    const status = $('fileStatus');
+    status.hidden = false;
+    status.textContent = t('Mail wird analysiert …', 'Analyzing email …');
+    updateButtons();
+    let report = null;
+    try {
+      const res = await fetch('api/mail', { method: 'POST', headers: { 'Content-Type': 'message/rfc822' }, body: file, signal: mine.ctrl.signal });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const err = new Error(data.error || 'Der Dienst hat nicht wie erwartet geantwortet');
+        err.status = res.status;
+        err.code = data.error_code;
+        throw err;
+      }
+      report = data;
+    } catch (e) {
+      if (upload === mine && e.name !== 'AbortError') handleError(e);
+    } finally {
+      // Nur der aktuelle Upload räumt auf, ein ersetzter lässt den neuen in Ruhe.
+      if (upload === mine) {
+        upload = null;
+        status.hidden = true;
+        updateButtons();
+      }
+    }
+    if (!report || mine.ctrl.signal.aborted) return;
+    const g = resetCase();
+    mail = report;
+    report.values.forEach((v) => mailOrigins.set(v.value, v.origin));
+    renderMail();
+    $('exportBar').hidden = false;
+    const title = $('mailTitle');
+    if (title) { title.tabIndex = -1; title.focus(); }
+    await checkMail(g);
+  }
+
+  // mailSelection: gewählte URLs zuerst, dann die automatisch gewählten
+  // Werte. Was über dem Limit liegt, wird zurückgestellt und angezeigt.
+  function mailSelection() {
+    const max = meta.max_indicators;
+    const chosen = mail.values.filter((v) => v.type === 'url' && mailUrls.has(v.value));
+    const defaults = mail.values.filter((v) => v.default && !(v.type === 'url' && mailUrls.has(v.value)));
+    const all = [...chosen, ...defaults];
+    return { values: all.slice(0, max), deferred: all.slice(max) };
+  }
+
+  async function checkMail(g = resetResults()) {
+    const { values, deferred } = mailSelection();
+    // Entschärft wie in den Ergebnissen: URLs aus der Linkliste, sonst Punkte als [.]
+    mailDeferred = deferred.map((v) => ({ ...v, defanged: (mail.links.find((l) => l.url === v.value) || {}).defanged || (v.type === 'url' ? v.value : v.value.replace(/\./g, '[.]')) }));
+    if (!values.length) {
+      // Reine Mailanalyse: keine Werte für die Dienste, aber exportierbar.
+      showError('In der Mail wurden keine prüfbaren Werte gefunden.');
+      return;
+    }
+    await runCheck(values.map((v) => v.value).join('\n'), g);
+  }
+
+  // checkMore prüft nur die neu gewählten URLs und führt sie in denselben Fall
+  // zusammen. Frühere Befunde bleiben, auch wenn ein Dienst inzwischen am
+  // Limit ist. Ohne bisherige Prüfung läuft die normale Auswahl.
+  async function checkMore() {
+    if (!live) { await checkMail(); return; }
+    const checked = new Set(job.items.map((it) => it.indicator.value));
+    const fresh = mail.values.filter((v) => v.type === 'url' && mailUrls.has(v.value) && !checked.has(v.value));
+    if (!fresh.length) { showError('Die gewählten URLs sind schon geprüft.'); return; }
+    prior.push(live);
+    live = null;
+    jobId = null;
+    mailDeferred = mailDeferred.filter((v) => !fresh.some((f) => f.value === v.value));
+    await runCheck(fresh.map((v) => v.value).join('\n'), gen);
+    // Start fehlgeschlagen: die bisherige Prüfung bleibt der laufende Stand
+    if (!live && prior.length) live = prior.pop();
+  }
+
+  const AUTH_OK = new Set(['pass']);
+  const authLabel = (res) => (!res ? t('keine Angabe', 'n/a') : res === 'unbekannt' ? t('unbekannt', 'unknown') : res);
+  const AUTH_BAD = new Set(['fail', 'softfail', 'permerror', 'temperror']);
+
+  function mailField(dl, term, value) {
+    if (!value) return;
+    dl.append(el('dt', '', term), el('dd', '', value));
+  }
+
+  const mailOpen = {}; // Kategorie -> aufgeklappt, übersteht den Neuaufbau (z. B. Sprachwechsel)
+  const COLLAPSE_FROM = 9; // ab so vielen Einträgen ist eine Liste anfangs eingeklappt
+
+  // mailSection baut eine ein- und ausklappbare Kategorie. In der Kopfzeile
+  // stehen Anzahl und Auffälligkeiten, damit sie auch eingeklappt sichtbar sind.
+  function mailSection(card, key, title, defaultOpen) {
+    const d = el('details', 'mail-section');
+    d.open = Object.hasOwn(mailOpen, key) ? mailOpen[key] : defaultOpen;
+    d.addEventListener('toggle', () => { mailOpen[key] = d.open; });
+    const sum = el('summary');
+    const info = el('span', 'mail-section-info');
+    sum.append(el('span', 'mail-section-title', title), info);
+    const body = el('div', 'mail-section-body');
+    d.append(sum, body);
+    card.append(d);
+    const pill = (text, kind) => { const p2 = el('span', 'pill', text); p2.dataset.kind = kind; info.append(p2); return p2; };
+    return { body, pill };
+  }
+
+  function authNote(a) {
+    const by = a.authserv_id ? t(` ${a.authserv_id}`, ` ${a.authserv_id}`) : '';
+    return t(`SPF, DKIM und DMARC laut empfangendem Mailserver${by} (${a.source}). Das ist das Ergebnis beim Empfang, OSINT-Check übernimmt es nur. Belastbar, wenn der Header von deinem eigenen Mailserver stammt; eine Mail kann so einen Header auch gefälscht mitbringen.`,
+      `SPF, DKIM and DMARC according to the receiving mail server${by} (${a.source}). This is the result at delivery; OSINT-Check only takes it over. Reliable if the header was added by your own mail server; an email can also bring such a header forged.`);
+  }
+
+  // Eigene DKIM-/DMARC-Prüfung von OSINT-Check (Server prüft Signatur per DNS).
+  const SIG_RESULTS = {
+    pass: ['gültig', 'valid'], fail: ['ungültig', 'invalid'], permerror: ['nicht prüfbar', 'cannot be verified'], temperror: ['DNS gestört', 'DNS error'],
+  };
+
+  // verifySummary: Kurzaussage und Stufe für den sichtbaren Absender.
+  function verifySummary(v) {
+    const d = v.from_domain;
+    const strong = v.policy === 'reject' || v.policy === 'quarantine';
+    if (v.sender === 'confirmed') {
+      const sig = v.dkim.find((x) => x.result === 'pass' && x.aligned);
+      return { level: 'ok', text: t(`Absender ${d} bestätigt: gültige DKIM-Signatur von ${sig.domain}`, `Sender ${d} confirmed: valid DKIM signature by ${sig.domain}`) };
+    }
+    if (v.sender === 'not_confirmed') {
+      const why = v.header_error ? t(`${v.header_error}, unklar welcher Absender signiert ist`, `${message(v.header_error)}, unclear which sender is signed`)
+        : v.multiple_from ? t('mehrere Absender in der Mail, unklar welcher signiert ist', 'several senders in the email, unclear which one is signed')
+        : !v.dkim.length ? t('keine DKIM-Signatur', 'no DKIM signature')
+        : v.dkim.some((x) => x.result === 'pass') ? t('gültige Signatur nur von einer anderen Domain', 'valid signature only by another domain')
+          : t('Signatur ungültig (Mail verändert oder gefälscht)', 'signature invalid (email modified or forged)');
+      return {
+        level: strong ? 'bad' : 'warn',
+        text: t(`Absender ${d} nicht bestätigt: ${why}`, `Sender ${d} not confirmed: ${why}`)
+          + (strong ? t(`. ${d} verlangt laut DMARC (${v.policy}), dass Mails bestätigt sind.`, `. According to DMARC (${v.policy}), ${d} requires confirmed emails.`) : '.'),
+      };
+    }
+    if (v.policy_error === 'DMARC-Eintrag nicht abrufbar' && v.dkim.some((x) => x.result === 'pass')) {
+      return { level: 'neutral', text: t(`Absender ${d}: keine Aussage. Die Signatur passt nur zur Organisationsdomain, und der DMARC-Eintrag, der das erlauben würde, war nicht abrufbar.`, `Sender ${d}: no result. The signature only matches the organizational domain, and the DMARC record that would allow this was not available.`) };
+    }
+    return { level: 'neutral', text: v.from_domain ? t(`Absender ${d}: keine Aussage (${v.error || 'DNS nicht erreichbar'})`, `Sender ${d}: no result (${v.error ? message(v.error) : 'DNS unreachable'})`) : t('Kein Absender in der Mail', 'No sender in the email') };
+  }
+
+  function renderVerify(head, v) {
+    const sum = verifySummary(v);
+    const pill = { ok: t('Absender bestätigt', 'Sender confirmed'), bad: t('Absender nicht bestätigt', 'Sender not confirmed'), warn: t('Absender nicht bestätigt', 'Sender not confirmed'), neutral: t('Absender: keine Aussage', 'Sender: no result') }[sum.level];
+    head.pill(pill, sum.level);
+    const box = el('div', 'mail-verify');
+    box.dataset.level = sum.level;
+    box.append(el('p', 'mail-verify-main', sum.text));
+    const ul = el('ul', 'hint small');
+    v.dkim.forEach((x) => ul.append(el('li', '', `DKIM ${x.domain}: ${label(SIG_RESULTS, x.result)}${x.result === 'pass' ? (x.aligned ? t(', passt zum Absender', ', matches the sender') : t(', passt nicht zum Absender', ', does not match the sender')) : ''}${x.detail ? ` (${x.detail})` : ''}`)));
+    if (v.more_signatures) ul.append(el('li', '', t('Weitere Signaturen nicht geprüft', 'Further signatures not checked')));
+    ul.append(el('li', '', v.policy ? `DMARC ${v.policy_domain}: p=${v.policy}, ${t('Abgleich', 'alignment')} ${v.alignment}` : `DMARC: ${message(v.policy_error || 'Kein DMARC-Eintrag')}`));
+    box.append(ul);
+    box.append(el('p', 'hint small', t('Von OSINT-Check selbst geprüft (Signatur und DNS). SPF prüft OSINT-Check nicht selbst; es sagt nur etwas über den technischen Absender (Return-Path), nicht über den sichtbaren.',
+      'Verified by OSINT-Check itself (signature and DNS). OSINT-Check does not verify SPF itself; it only says something about the technical sender (Return-Path), not the visible one.')));
+    head.body.append(box);
+  }
+
+  function renderMail() {
+    const card = $('mailCard');
+    card.replaceChildren();
+    card.hidden = false;
+    const m = mail;
+    const title = el('h2', 'mail-title');
+    title.id = 'mailTitle';
+    title.append(el('span', 'item-type', t('Mail', 'Email')), el('span', '', m.subject || t('(ohne Betreff)', '(no subject)')));
+    card.append(title);
+
+    // Kopfdaten: Ergebnis der Absenderprüfung bleibt auch eingeklappt sichtbar.
+    const head = mailSection(card, 'head', t('Kopfdaten', 'Headers'), true);
+    if (m.verify) renderVerify(head, m.verify);
+    if (m.auth.found) {
+      [['SPF', m.auth.spf], ['DKIM', m.auth.dkim], ['DMARC', m.auth.dmarc]].forEach(([name, res]) => {
+        head.pill(`${name}: ${authLabel(res)}`, AUTH_OK.has(res) ? 'ok' : AUTH_BAD.has(res) ? 'bad' : 'neutral');
+      });
+      head.pill(t('laut Mailserver', 'per mail server'), 'neutral');
+    } else {
+      head.pill(t('keine Absenderprüfung', 'no sender authentication'), 'neutral');
+    }
+    const dl = el('dl', 'mail-fields');
+    mailField(dl, t('Von', 'From'), m.from_address ? `${m.from_name ? m.from_name + ' ' : ''}<${m.from_address}>` : m.from);
+    mailField(dl, t('Antwort an', 'Reply-To'), m.reply_to.join(', '));
+    mailField(dl, 'Return-Path', m.return_path);
+    mailField(dl, t('Datum', 'Date'), m.date);
+    mailField(dl, t('Einliefernder Server', 'Delivering server'), m.sender_ip ? `${m.sender_ip} (${m.sender_ip_source})` : '');
+    head.body.append(dl);
+    // SPF, DKIM und DMARC stehen nur in der Mail. OSINT-Check prüft sie nicht
+    // selbst, belastbar sind sie nur, wenn der Header vom eigenen Mailserver stammt.
+    if (m.auth.found) {
+      head.body.append(el('p', 'hint small', authNote(m.auth)));
+      if (m.auth.header) {
+        const raw = el('details', 'mail-raw');
+        raw.append(el('summary', '', t(`Ausgewerteter Header (${m.auth.source})`, `Evaluated header (${m.auth.source})`)), el('code', '', m.auth.header));
+        head.body.append(raw);
+      }
+    }
+
+    if (m.warnings.length) {
+      const warn = m.warnings.filter((w) => w.level === 'warn').length;
+      const sec = mailSection(card, 'warnings', `${t('Warnungen', 'Warnings')} (${m.warnings.length})`, true);
+      if (warn) sec.pill(`${warn} ${t('kritisch', 'critical')}`, 'bad');
+      const ul = el('ul', 'mail-warnings');
+      m.warnings.forEach((w) => {
+        const li = el('li', '', message(w.text) + (w.detail && !/^\d+$/.test(w.detail) ? `: ${w.detail}` : w.detail ? ` (${w.detail})` : ''));
+        li.dataset.level = w.level;
+        ul.append(li);
+      });
+      sec.body.append(ul);
+    }
+
+    if (m.links.length) {
+      const sec = mailSection(card, 'links', `${t('Links', 'Links')} (${m.links.length})`, m.links.length < COLLAPSE_FROM);
+      const count = (f) => m.links.filter(f).length;
+      if (count((l) => l.mismatch)) sec.pill(`${count((l) => l.mismatch)} ${t('täuschend', 'deceptive')}`, 'bad');
+      const shares = count((l) => l.share);
+      if (shares) sec.pill(`${shares} ${shares === 1 ? t('Freigabelink', 'share link') : t('Freigabelinks', 'share links')}`, 'warn');
+      if (count((l) => l.personal)) sec.pill(`${count((l) => l.personal)} ${t('mit persönlichen Daten', 'with personal data')}`, 'warn');
+      const selected = sec.pill('', 'neutral');
+      const showSelected = () => {
+        selected.textContent = `${mailUrls.size} ${mailUrls.size === 1 ? t('URL ausgewählt', 'URL selected') : t('URLs ausgewählt', 'URLs selected')}`;
+        selected.hidden = !mailUrls.size;
+      };
+      showSelected();
+      sec.body.append(el('p', 'hint small', t('Domains werden automatisch geprüft. Vollständige URLs nur, wenn du sie anhakst.', 'Domains are checked automatically. Full URLs only if you tick them.')));
+      const list = el('ul', 'mail-links');
+      // Auffällige Links zuerst, damit sie auch bei langen Listen oben stehen.
+      const rank = (l) => (l.mismatch ? 0 : l.share ? 1 : l.personal ? 2 : l.internal ? 4 : 3);
+      [...m.links].sort((a, b) => rank(a) - rank(b)).forEach((l) => {
+        const li = el('li');
+        const label = el('label', 'check');
+        const box2 = el('input');
+        box2.type = 'checkbox';
+        box2.checked = mailUrls.has(l.url);
+        box2.disabled = l.internal;
+        box2.addEventListener('change', () => {
+          if (box2.checked && mailUrls.size >= meta.max_indicators) {
+            box2.checked = false;
+            showError(`Höchstens ${meta.max_indicators} URLs pro Prüfung auswählen.`);
+            return;
+          }
+          if (box2.checked) mailUrls.add(l.url); else mailUrls.delete(l.url);
+          more.disabled = !mailUrls.size || busy();
+          showSelected();
+        });
+        label.append(box2, el('span', 'mail-url', l.defanged));
+        li.append(label);
+        const tags = el('div', 'mail-tags');
+        const tag = (text, kind) => { const s2 = el('span', 'pill', text); s2.dataset.kind = kind; tags.append(s2); };
+        if (l.mismatch) tag(t('Linktext täuscht', 'Deceptive link text'), 'bad');
+        if (l.share) tag(t('Freigabelink: Die URL ist der Zugang zur Datei. Eine Prüfung teilt den Link mit den Diensten.', 'Share link: the URL grants access to the file. Checking it shares the link with the services.'), 'warn');
+        if (l.personal) tag(t('Enthält persönliche Daten oder Tokens', 'Contains personal data or tokens'), 'warn');
+        if (l.internal) tag(t('Intern', 'Internal'), 'neutral');
+        if (l.count > 1) tag(`${l.count}×`, 'neutral');
+        tags.append(el('span', 'hint small', originText(l.origin)));
+        li.append(tags);
+        if (l.text && l.mismatch) li.append(el('p', 'hint small', `${t('Angezeigter Text', 'Displayed text')}: ${l.text}`));
+        if (l.trimmed) li.append(el('p', 'hint small', `${t('Im Text folgte direkt', 'Directly followed in the text by')} „${l.trimmed}“ ${t('– als Satzzeichen gewertet, nicht Teil der URL.', '– treated as punctuation, not part of the URL.')}`));
+        list.append(li);
+      });
+      sec.body.append(list);
+      const more = el('button', 'btn', t('Ausgewählte URLs zusätzlich prüfen', 'Also check selected URLs'));
+      more.type = 'button';
+      more.id = 'mailMoreBtn';
+      more.disabled = !mailUrls.size || busy();
+      more.addEventListener('click', () => { if (busy()) return; showError(''); checkMore(); });
+      sec.body.append(more);
+    }
+
+    if (m.attachments.length) {
+      const sec = mailSection(card, 'attachments', `${t('Anhänge', 'Attachments')} (${m.attachments.length})`, m.attachments.length < COLLAPSE_FROM);
+      const risky = m.attachments.filter((a) => a.risky).length;
+      if (risky) sec.pill(`${risky} ${t('riskant', 'risky')}`, 'bad');
+      const list = el('ul', 'mail-attachments');
+      [...m.attachments].sort((a, b) => Number(b.risky || false) - Number(a.risky || false)).forEach((a) => {
+        const li = el('li');
+        li.append(el('span', 'mail-att-name', a.name), el('span', 'hint small', ` ${formatSize(a.size)} · ${a.type} · SHA-256 ${a.sha256.slice(0, 16)}…`));
+        if (a.origin !== 'Mail') li.append(el('span', 'hint small', ` · ${originText(a.origin)}`));
+        (a.reasons || []).forEach((r) => { const p2 = el('p', 'mail-risk', message(r)); li.append(p2); });
+        if (a.risky) li.dataset.risky = 'true';
+        list.append(li);
+      });
+      sec.body.append(list);
+    }
+
+    m.notes.forEach((n) => card.append(el('p', 'notice', message(n))));
   }
 
   // --- Quellen -----------------------------------------------------------
@@ -688,43 +1235,169 @@
     return '"' + s.replace(/"/g, '""') + '"';
   }
 
+  // --- Fallstatus für alle Exporte --------------------------------------
+
+  // selectionOf: Wie kam der Wert in die Prüfung? Eingabe, automatisch aus
+  // der Mail, von Hand gewählt oder wegen des Limits zurückgestellt.
+  function selectionOf(value) {
+    if (!mail) return 'input';
+    if (mailUrls.has(value)) return 'selected';
+    if (mailDeferred.some((v) => v.value === value)) return 'deferred';
+    return 'automatic';
+  }
+  const SELECTIONS = { input: ['Eingabe', 'Input'], automatic: ['automatisch', 'automatic'], selected: ['gewählt', 'selected'], deferred: ['zurückgestellt (Limit)', 'deferred (limit)'] };
+
+  // caseStatus fasst zusammen, wie vollständig der exportierte Fall ist.
+  function caseStatus() {
+    const items = job ? job.items : [];
+    const open = items.filter((it) => it.results.some((r) => r.status === 'pending' || r.status === 'waiting')).length;
+    const failed = items.filter((it) => it.results.some((r) => ['error', 'limit', 'skipped'].includes(r.status))).length;
+    const state = !job ? (mail ? 'analysis_only' : 'none') : !job.finished ? 'running' : job.cancelled ? 'cancelled'
+      : (mailDeferred.length || job.truncated || job.unknown.length || failed) ? 'incomplete' : 'complete';
+    return {
+      exported_at: new Date().toISOString(),
+      case_started: caseStarted ? caseStarted.toISOString() : null,
+      version: (meta && meta.version) || '',
+      state,
+      checked: items.length,
+      open_lookups: open,
+      values_with_errors: failed,
+      selected_urls: [...mailUrls],
+      deferred: mailDeferred.map((v) => ({ value: v.value, type: v.type, origin: v.origin })),
+      unknown: job ? job.unknown : [],
+      truncated: job ? job.truncated : 0,
+      jobs: job ? job.jobs : [],
+    };
+  }
+  const CASE_STATES = {
+    complete: ['vollständig', 'complete'], incomplete: ['unvollständig', 'incomplete'], cancelled: ['abgebrochen', 'cancelled'],
+    running: ['läuft noch', 'still running'], analysis_only: ['nur Mailanalyse, keine Prüfung', 'email analysis only, no check'], none: ['leer', 'empty'],
+  };
+
   function exportCSV() {
-    const lines = [[t('Typ', 'Type'), t('Wert (entschärft)', 'Defanged value'), t('Datei', 'File'), t('Einstufung', 'Assessment'), t('Konfidenz', 'Confidence'), t('Empfehlung', 'Recommendation'), t('Quelle', 'Source'), 'Status', t('Quellen-Ergebnis', 'Source verdict'), t('Zusammenfassung', 'Summary'), t('Bericht', 'Report')]];
-    job.items.forEach((it) => {
+    const st = caseStatus();
+    const lines = [[t('Typ', 'Type'), t('Wert (entschärft)', 'Defanged value'), t('Datei / Herkunft', 'File / origin'), t('Auswahl', 'Selection'), t('Einstufung', 'Assessment'), t('Konfidenz', 'Confidence'), t('Empfehlung', 'Recommendation'), t('Quelle', 'Source'), 'Status', t('Quellen-Ergebnis', 'Source verdict'), t('Zusammenfassung', 'Summary'), t('Bericht', 'Report')]];
+    (job ? job.items : []).forEach((it) => {
       const a = it.assessment;
-      const base = [it.indicator.type, it.indicator.defanged, fileLabel(it), label(LEVELS, a.level), message(a.confidence) || '', message(a.action, a.action_code)];
+      const base = [it.indicator.type, it.indicator.defanged, fileLabel(it) || originText(mailOrigins.get(it.indicator.value)), label(SELECTIONS, selectionOf(it.indicator.value)), label(LEVELS, a.level), message(a.confidence) || '', message(a.action, a.action_code)];
       if (!it.results.length) lines.push([...base, '', '', '', '', '']);
       it.results.forEach((r) => lines.push([...base, sourceName(r.name), label(STATES, r.status) || 'OK', label(VERDICTS, r.verdict) || '', message(r.summary || r.error) || '', r.link || '']));
     });
+    // Nicht geprüfte Werte als eigene Zeilen, damit nichts still fehlt
+    const notChecked = t('Nicht geprüft', 'Unchecked');
+    mailDeferred.forEach((v) => lines.push([v.type, v.defanged, originText(v.origin), label(SELECTIONS, 'deferred'), notChecked, '', '', '', '', '', t('über dem Limit', 'above the limit'), '']));
+    st.unknown.forEach((v) => lines.push(['', v, '', label(SELECTIONS, 'input'), notChecked, '', '', '', '', '', t('nicht erkannt', 'not recognized'), '']));
+    lines.push([], [t('Stand', 'State'), label(CASE_STATES, st.state), t('Exportiert', 'Exported'), st.exported_at, 'Version', st.version]);
     return '﻿' + lines.map((l) => l.map(csvCell).join(';')).join('\r\n');
   }
 
+  // --- Markdown: fremde Texte (Betreff, Absender, Dateinamen, Listennamen,
+  // Antworten der Dienste) dürfen keine Bilder, Links oder HTML erzeugen.
+
+  // mdClean macht eine Zeile aus dem Text und entfernt Steuerzeichen.
+  const mdClean = (v) => String(v ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim();
+
+  // mdCode setzt Text in eine Codespanne. Der Zaun ist länger als die längste
+  // Folge von Backticks im Text, so kann der Text die Spanne nicht beenden.
+  // Nur außerhalb von Tabellen verwenden, in Zellen gilt mdText.
+  function mdCode(v) {
+    const text = mdClean(v);
+    if (!text) return '–';
+    const longest = Math.max(0, ...(text.match(/`+/g) || []).map((x) => x.length));
+    const fence = '`'.repeat(longest + 1);
+    const pad = /^`|`$/.test(text) || (/^ .* $/.test(text)) ? ' ' : '';
+    return fence + pad + text + pad + fence;
+  }
+
+  // mdText maskiert Fließtext: alle Markdown-Zeichen per Backslash, dazu
+  // werden Adressen entschärft, damit keine automatischen Links entstehen.
+  function mdText(v) {
+    return mdClean(v)
+      .replace(/\b(https?|ftp)(:\/\/)/gi, '$1[:]//')
+      .replace(/\bwww\./gi, 'www[.]')
+      .replace(/@/g, '[@]')
+      .replace(/[\\`*_{}[\]()<>#+\-.!|~&]/g, '\\$&');
+  }
+
   function exportMD() {
-    const out = [`# OSINT-Check ${t('Bericht', 'report')}`, '', `${t('Erstellt', 'Created')}: ${new Date().toLocaleString(language.current)}`, ''];
-    job.items.forEach((it) => {
+    const st = caseStatus();
+    const out = [`# OSINT-Check ${t('Bericht', 'report')}`, '',
+      `- **${t('Erstellt', 'Created')}:** ${mdText(new Date().toLocaleString(language.current))}${st.version ? ` · OSINT-Check ${mdText(st.version)}` : ''}`,
+      `- **${t('Stand', 'State')}:** ${mdText(label(CASE_STATES, st.state))} · ${st.checked} ${t('Werte geprüft', 'indicators checked')}${st.open_lookups ? ` · ${st.open_lookups} ${t('mit offenen Abfragen', 'with open lookups')}` : ''}${st.values_with_errors ? ` · ${st.values_with_errors} ${t('mit Fehlern oder Limit', 'with errors or quota limits')}` : ''}`];
+    if (st.selected_urls.length) out.push(`- **${t('Von Hand gewählte URLs', 'Manually selected URLs')}:** ${st.selected_urls.length}`);
+    if (st.deferred.length) {
+      out.push(`- **${t('Nicht geprüft (über dem Limit)', 'Not checked (above the limit)')}:** ${st.deferred.length}`);
+      mailDeferred.forEach((v) => out.push(`  - ${mdCode(v.defanged)} (${mdText(originText(v.origin))})`));
+    }
+    if (st.unknown.length) out.push(`- **${t('Nicht erkannt', 'Not recognized')}:** ${st.unknown.map(mdCode).join(', ')}`);
+    out.push('');
+    if (mail) out.push(...mailMD());
+    (job ? job.items : []).forEach((it) => {
       const a = it.assessment;
-      const name = fileLabel(it);
-      out.push(`## \`${it.indicator.defanged}\``, '', ...(name ? [`- **${t('Datei', 'File')}:** ${name}`] : []), `- **${t('Typ', 'Type')}:** ${TYPES[it.indicator.type]}`, `- **${t('Einstufung', 'Assessment')}:** ${label(LEVELS, a.level)}${a.confidence ? ` (${t('Konfidenz', 'confidence')} ${message(a.confidence)})` : ''}`, `- **${t('Empfehlung', 'Recommendation')}:** ${message(a.action, a.action_code)}`);
-      a.reasons.forEach((r) => out.push(`- ${reasonText(r, it)}`));
+      const name = fileLabel(it) || originText(mailOrigins.get(it.indicator.value));
+      out.push(`## ${mdCode(it.indicator.defanged)}`, '',
+        ...(name ? [`- **${t('Datei / Herkunft', 'File / origin')}:** ${mdCode(name)}`] : []),
+        `- **${t('Auswahl', 'Selection')}:** ${mdText(label(SELECTIONS, selectionOf(it.indicator.value)))}`,
+        `- **${t('Typ', 'Type')}:** ${mdText(TYPES[it.indicator.type])}`,
+        `- **${t('Einstufung', 'Assessment')}:** ${mdText(label(LEVELS, a.level))}${a.confidence ? ` (${t('Konfidenz', 'confidence')} ${mdText(message(a.confidence))})` : ''}`,
+        `- **${t('Empfehlung', 'Recommendation')}:** ${mdText(message(a.action, a.action_code))}`);
+      a.reasons.forEach((r) => out.push(`- ${mdText(reasonText(r, it))}`));
       if (it.results.length) {
         out.push('', t('| Quelle | Ergebnis | Details |', '| Source | Result | Details |'), '|---|---|---|');
-        const esc = (s) => String(s || '').replace(/\|/g, '\\|').replace(/\n/g, ' ');
-        it.results.forEach((r) => out.push(`| ${esc(sourceName(r.name))} | ${esc(label(VERDICTS, r.verdict) || label(STATES, r.status))} | ${esc(message(r.summary || r.error))} |`));
+        it.results.forEach((r) => out.push(`| ${mdText(sourceName(r.name))} | ${mdText(label(VERDICTS, r.verdict) || label(STATES, r.status))} | ${mdText(message(r.summary || r.error))} |`));
       }
       out.push('');
     });
     return out.join('\n');
   }
 
+  function mailMD() {
+    const m = mail;
+    const out = [`## ${t('Mail', 'Email')}: ${mdCode(m.subject)}`, '',
+      `- **${t('Von', 'From')}:** ${mdCode(m.from)}`];
+    if (m.reply_to.length) out.push(`- **${t('Antwort an', 'Reply-To')}:** ${mdCode(m.reply_to.join(', '))}`);
+    if (m.return_path) out.push(`- **Return-Path:** ${mdCode(m.return_path)}`);
+    if (m.date) out.push(`- **${t('Datum', 'Date')}:** ${mdCode(m.date)}`);
+    if (m.sender_ip) out.push(`- **${t('Einliefernder Server', 'Delivering server')}:** ${mdCode(m.sender_ip)} (${mdText(m.sender_ip_source)})`);
+    out.push(`- **SPF / DKIM / DMARC:** ${m.auth.found ? [m.auth.spf, m.auth.dkim, m.auth.dmarc].map((x) => mdText(authLabel(x))).join(' / ') : t('keine Angaben', 'not present')}`);
+    if (m.auth.found) out.push(`- ${mdText(authNote({ ...m.auth, authserv_id: '' }))}${m.auth.authserv_id ? ` authserv-id: ${mdCode(m.auth.authserv_id)}` : ''}`);
+    if (m.verify) {
+      out.push(`- **${t('Eigene Prüfung (DKIM/DMARC)', 'Own check (DKIM/DMARC)')}:** ${mdText(verifySummary(m.verify).text)}`);
+      m.verify.dkim.forEach((x) => out.push(`  - DKIM ${mdCode(x.domain)}: ${mdText(label(SIG_RESULTS, x.result))}${x.result === 'pass' ? mdText(x.aligned ? t(', passt zum Absender', ', matches the sender') : t(', passt nicht zum Absender', ', does not match the sender')) : ''}`));
+      if (m.verify.policy) out.push(`  - DMARC ${mdCode(m.verify.policy_domain)}: p=${mdText(m.verify.policy)}`);
+    }
+    m.warnings.forEach((w) => out.push(`- ${w.level === 'warn' ? '⚠ ' : ''}${mdText(message(w.text))}${w.detail ? ` ${mdCode(w.detail)}` : ''}`));
+    if (m.notes && m.notes.length) m.notes.forEach((n) => out.push(`- ${t('Hinweis', 'Note')}: ${mdText(message(n))}`));
+    if (m.attachments.length) {
+      out.push('', `### ${t('Anhänge', 'Attachments')}`, '');
+      m.attachments.forEach((a) => out.push(`- ${mdCode(a.name)} · ${mdText(formatSize(a.size))} · ${mdCode(a.sha256)}${a.risky ? ` · ⚠ ${mdText((a.reasons || []).map(message).join('; '))}` : ''}`));
+    }
+    if (m.links.length) {
+      out.push('', `### ${t('Links', 'Links')}`, '');
+      m.links.forEach((l) => out.push(`- ${mdCode(l.defanged)}${l.mismatch ? ` · ⚠ ${t('Linktext täuscht', 'deceptive link text')}: ${mdCode(l.text)}` : ''}${l.share ? ` · ${t('Freigabelink', 'share link')}` : ''}${l.trimmed ? ` · ${t('danach im Text', 'followed in the text by')} ${mdCode(l.trimmed)}` : ''}`));
+    }
+    out.push('', `## ${t('Geprüfte Werte', 'Checked indicators')}`, '');
+    return out;
+  }
+
+  // Der Export liest Job, Mail und Dateinamen in einem Zug. Alle drei werden
+  // nur gemeinsam in resetResults/resetCase gewechselt, gehören also immer
+  // zum selben Fall. Dateinamen nur für Hashes dieses Falls.
   function download(format) {
-    if (!job) return;
+    if (!job && !mail) return;
+    const hashes = new Set((job ? job.items : []).map((it) => it.indicator.value));
+    const files = Object.fromEntries([...caseFiles].filter(([h]) => hashes.has(h)));
     const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
-    const files = {
-      csv: [exportCSV(), 'text/csv', 'csv'],
-      json: [JSON.stringify({ ...job, files: Object.fromEntries(fileNames) }, null, 2), 'application/json', 'json'],
-      md: [exportMD(), 'text/markdown', 'md'],
+    const formats = {
+      csv: () => [exportCSV(), 'text/csv', 'csv'],
+      json: () => {
+        const base = job || { items: [], unknown: [] };
+        const items = base.items.map((it) => ({ ...it, selection: selectionOf(it.indicator.value) }));
+        return [JSON.stringify({ ...base, items, status: caseStatus(), files, ...(mail ? { mail } : {}) }, null, 2), 'application/json', 'json'];
+      },
+      md: () => [exportMD(), 'text/markdown', 'md'],
     };
-    const [content, type, ext] = files[format];
+    const [content, type, ext] = formats[format]();
     const url = URL.createObjectURL(new Blob([content], { type }));
     const a = el('a');
     a.href = url;
@@ -742,6 +1415,8 @@
   });
   $('fileBtn').addEventListener('click', () => $('fileInput').click());
   $('fileInput').addEventListener('change', (e) => hashFiles([...e.target.files]));
+  $('mailBtn').addEventListener('click', () => $('mailInput').click());
+  $('mailInput').addEventListener('change', (e) => { if (e.target.files[0]) analyzeMail(e.target.files[0]); });
   const dropZone = document.querySelector('.input-panel');
   ['dragenter', 'dragover'].forEach((type) => document.addEventListener(type, (e) => {
     e.preventDefault(); // sonst öffnet der Browser die Datei und verlässt die Seite
@@ -753,7 +1428,15 @@
   document.addEventListener('drop', (e) => {
     e.preventDefault();
     dropZone.classList.remove('dragging');
-    hashFiles([...e.dataTransfer.files]);
+    if ($('app').hidden) return; // nur mit aktiver Sitzung
+    const files = [...e.dataTransfer.files];
+    const mails = files.filter(isMailFile);
+    if (!mails.length) { hashFiles(files); return; }
+    if (mails.length > 1 || files.length > 1) {
+      showError('Bitte eine Mail auf einmal und ohne weitere Dateien ablegen.');
+      return;
+    }
+    analyzeMail(mails[0]);
   });
   $('input').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !$('checkBtn').disabled) start();
@@ -806,12 +1489,12 @@
   }
 
   language.bind(() => {
-    $('checkBtn').textContent = !$('cancelBtn').hidden && !hashing
-      ? t('Prüfung läuft …', 'Checking …') : t('Prüfen', 'Check');
+    $('checkBtn').textContent = running ? t('Prüfung läuft …', 'Checking …') : t('Prüfen', 'Check');
     document.querySelectorAll('[data-message]').forEach(node => {
       node.textContent = message(node.dataset.message, node.dataset.code);
     });
-    if (job) render(job);
+    if (live) render(live);
+    if (mail) renderMail();
   });
   init();
 })();

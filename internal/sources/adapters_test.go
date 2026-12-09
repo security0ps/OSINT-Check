@@ -317,3 +317,17 @@ func TestAbuseIPDBZeroScoreIsClean(t *testing.T) {
 		t.Fatalf("IPv6: %+v %v", f, err)
 	}
 }
+
+func TestVTEmptyAnswerIsError(t *testing.T) {
+	for _, body := range []string{`{}`, `{"data":null}`, `{"data":{}}`, `{"data":{"attributes":null}}`, `[]`} {
+		c, _ := fake(t, "https://www.virustotal.com/api/v3", 200, body)
+		if f, err := checkVT(context.Background(), c, "KEY", ind(t, "evil.com")); err == nil {
+			t.Errorf("%s: als %s gewertet statt als Fehler", body, f.Verdict)
+		}
+	}
+	// Echte Nullwerte bleiben gültig.
+	c, _ := fake(t, "https://www.virustotal.com/api/v3", 200, `{"data":{"attributes":{"last_analysis_stats":{"malicious":0,"suspicious":0,"harmless":0,"undetected":0}}}}`)
+	if f, err := checkVT(context.Background(), c, "KEY", ind(t, "evil.com")); err != nil || f.Verdict != Info {
+		t.Errorf("Nullwerte: %v %v", f.Verdict, err)
+	}
+}

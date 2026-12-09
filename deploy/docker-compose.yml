@@ -1,7 +1,11 @@
 # Start: cp .env.example .env, Werte eintragen, dann: docker compose up -d --build
 services:
   app:
-    build: ..
+    build:
+      context: ..
+      args:
+        # Optional: Commit im Startlog, z. B. OSINT_COMMIT=$(git rev-parse --short HEAD)
+        COMMIT: ${OSINT_COMMIT:-}
     restart: unless-stopped
     command: ["--trust-proxy"]
     env_file: .env
@@ -25,7 +29,8 @@ services:
         max-size: "10m"
         max-file: "5"
   caddy:
-    image: caddy:2-alpine
+    # Feste Version, Aktualisierung siehe INSTALL.md
+    image: caddy:2.11.9-alpine
     restart: unless-stopped
     depends_on: [app]
     environment:

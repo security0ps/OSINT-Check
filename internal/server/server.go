@@ -20,6 +20,8 @@ import (
 
 	"osint-check/internal/engine"
 	"osint-check/internal/ioc"
+	"osint-check/internal/mail"
+	"osint-check/internal/mailauth"
 	"osint-check/internal/sources"
 )
 
@@ -46,11 +48,16 @@ const (
 
 // Options beschreibt den Betriebsmodus.
 type Options struct {
+	Version     string // Programmversion, angemeldet in /api/meta sichtbar
 	Credentials *Credentials
 	Password    string
 	// TrustProxy wertet X-Forwarded-* aus. Nur setzen, wenn der Dienst
 	// ausschließlich über einen eigenen Reverse Proxy erreichbar ist.
 	TrustProxy bool
+	// MailDKIM prüft DKIM-Signaturen hochgeladener Mails selbst (DNS-Abfragen
+	// an die Absenderdomain). MailLookup ersetzt in Tests den Resolver.
+	MailDKIM   bool
+	MailLookup mailauth.Lookup
 }
 
 // Server ist der HTTP-Handler.
@@ -67,12 +74,15 @@ type Server struct {
 	// Neustart gelten Geräte wieder als unbekannt.
 	devKey  []byte
 	devFail map[string][]time.Time
+	// mailSlots begrenzt gleichzeitige Mail-Analysen, weil jede die ganze
+	// Mail im Arbeitsspeicher hält.
+	mailSlots chan struct{}
 }
 
 // New baut den Server.
 func New(eng *engine.Engine, opt Options) *Server {
 	s := &Server{eng: eng, opt: opt, mux: http.NewServeMux(), sess: map[string]time.Time{}, fail: map[string][]time.Time{},
-		devKey: make([]byte, 32), devFail: map[string][]time.Time{}}
+		devKey: make([]byte, 32), devFail: map[string][]time.Time{}, mailSlots: make(chan struct{}, 2)}
 	if _, err := rand.Read(s.devKey); err != nil {
 		panic(err)
 	}
@@ -90,6 +100,7 @@ func New(eng *engine.Engine, opt Options) *Server {
 	s.mux.HandleFunc("POST /api/login", s.handleLogin)
 	s.mux.HandleFunc("POST /api/logout", s.handleLogout)
 	s.mux.HandleFunc("POST /api/check", s.auth(s.handleCheck))
+	s.mux.HandleFunc("POST /api/mail", s.auth(s.handleMail))
 	s.mux.HandleFunc("GET /api/jobs/{id}", s.auth(s.handleJob))
 	s.mux.HandleFunc("DELETE /api/jobs/{id}", s.auth(s.handleCancel))
 	return s
@@ -113,7 +124,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, "cross_site", "Anfrage von fremder Seite abgelehnt")
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+		limit := int64(maxBody)
+		if r.URL.Path == "/api/mail" {
+			limit = mail.DefaultLimits.MaxSize
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 	}
 	s.mux.ServeHTTP(w, r)
 }
@@ -392,6 +407,7 @@ type sourceInfo struct {
 func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"auth_required": true, "setup_required": s.setupRequired(), "authenticated": s.authed(r), "demo": false, "team": true, "max_indicators": engine.MaxIndicators}
 	if s.authed(r) {
+		out["version"] = s.opt.Version
 		list := []sourceInfo{}
 		web := map[string]bool{}
 		if s.opt.Credentials != nil {

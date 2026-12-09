@@ -181,6 +181,16 @@ func (e *Engine) SetInternalDomains(domains []string) {
 	e.parse.InternalDomains = domains
 }
 
+// ParseOptions liefert eine Kopie der Erkennungsregeln, damit andere Teile
+// (z. B. die Mail-Analyse) Werte genauso einstufen wie die Prüfung.
+func (e *Engine) ParseOptions() ioc.Options {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	opt := e.parse
+	opt.InternalDomains = append([]string(nil), e.parse.InternalDomains...)
+	return opt
+}
+
 // InternalDomains liefert die Liste eigener Domains.
 func (e *Engine) InternalDomains() []string {
 	e.mu.Lock()

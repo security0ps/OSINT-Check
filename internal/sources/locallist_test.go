@@ -3,6 +3,7 @@ package sources
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -132,14 +133,24 @@ func TestLocalListStaleAndError(t *testing.T) {
 func TestLocalListAuthAndVerdict(t *testing.T) {
 	var body atomic.Value
 	body.Store("198.51.100.7\n")
-	var hits atomic.Int32
-	srv := listServer(t, &body, &hits, "geheim")
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "geheim" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(body.Load().(string)))
+	}))
+	t.Cleanup(srv.Close)
 	t.Setenv("OSINT_MISP_KEY", "geheim")
+	// Mit Token nur über https.
+	if _, err := NewLocalList(ListConfig{ID: "allow", URL: strings.Replace(srv.URL, "https://", "http://", 1), AuthEnv: "OSINT_MISP_KEY"}); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("auth_env mit http:// muss abgelehnt werden: %v", err)
+	}
 	src, err := NewLocalList(ListConfig{ID: "allow", URL: srv.URL, Verdict: "clean", AuthEnv: "OSINT_MISP_KEY"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := src.Check(context.Background(), NewClient(nil), "", classify(t, "198.51.100.7"))
+	f, err := src.Check(context.Background(), NewClient(srv.Client().Transport), "", classify(t, "198.51.100.7"))
 	if err != nil || f.Verdict != Clean {
 		t.Fatalf("%v %v", f.Verdict, err)
 	}
@@ -152,7 +163,7 @@ func TestLocalListConfigValidation(t *testing.T) {
 		{ID: "a", URL: "http://user:pw@x/a.txt"},
 		{ID: "a", URL: "http://x/a.txt", Verdict: "boese"},
 		{ID: "a", URL: "http://x/a.txt", RefreshMinutes: -1},
-		{ID: "a", URL: "http://x/a.txt", AuthEnv: "FEHLT_SICHER_NICHT_GESETZT"},
+		{ID: "a", URL: "https://x/a.txt", AuthEnv: "FEHLT_SICHER_NICHT_GESETZT"},
 	}
 	for _, lc := range bad {
 		if _, err := NewLocalList(lc); err == nil {
@@ -382,5 +393,40 @@ func TestCancelledLoaderLetsWaiterRetry(t *testing.T) {
 	}
 	if st := l.status(); st.Error != "" || st.Entries != 1 {
 		t.Fatalf("Abbruch darf nicht als Fehler der Liste gelten: %+v", st)
+	}
+}
+
+func TestSecretsNotInErrors(t *testing.T) {
+	const tok = "GEHEIMTOKEN123"
+	for _, u := range []string{
+		"https://feeds.example:8443/" + tok + "/liste.txt?key=" + tok + "#" + tok,
+		"HTTPS://Feeds.Example/liste.txt?token=" + tok,
+		"https://feeds.example?token=" + tok,
+		"https://user:" + tok + "@feeds.example/x",
+		"https://feeds.example/%zz" + tok,
+		"nur-text-" + tok,
+	} {
+		if got := SafeHost(u); strings.Contains(got, tok) {
+			t.Errorf("SafeHost(%q) = %q", u, got)
+		}
+	}
+	if got := SafeHost("HTTPS://Feeds.Example:8443/x?t=1"); got != "feeds.example:8443" {
+		t.Errorf("Host: %q", got)
+	}
+	// Transportfehler: nicht erreichbarer Port, Token in Pfad und Query.
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	addr := ln.Addr().String()
+	ln.Close()
+	c := NewClient(nil)
+	for _, u := range []string{"http://" + addr + "/" + tok + "?k=" + tok, "http://" + addr + "/%zz" + tok, "http://[::1" + tok} {
+		_, _, err := c.do(context.Background(), http.MethodGet, u, nil, nil)
+		if err == nil || strings.Contains(err.Error(), tok) {
+			t.Errorf("%s: %v", u, err)
+		}
+	}
+	// Laden einer Liste, die nicht erreichbar ist
+	src, _, err := LoadLocalList(context.Background(), c, ListConfig{ID: "x", URL: "http://" + addr + "/" + tok + "/a.txt?k=" + tok})
+	if err == nil || src != nil || strings.Contains(err.Error(), tok) {
+		t.Errorf("Laden: %v", err)
 	}
 }

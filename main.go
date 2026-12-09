@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -25,7 +26,10 @@ import (
 	"osint-check/internal/sources"
 )
 
-var version = "1.5.0"
+var version = "1.6.0"
+
+// commit wird beim Docker-Build gesetzt (ARG COMMIT), sonst bleibt er leer.
+var commit = ""
 
 func main() {
 	trustProxy := flag.Bool("trust-proxy", false, "Dienst läuft hinter eigenem Reverse Proxy, der HTTPS beendet")
@@ -99,10 +103,14 @@ func run(trustProxy bool) error {
 		cfgs = append(cfgs, &engine.SourceConfig{Source: src, Key: key, Limiter: engine.NewLimiter(src.Limit)})
 	}
 	eng := engine.New(sources.NewClient(nil), cfgs, ioc.Options{InternalDomains: cfg.InternalDomains})
-	handler := server.New(eng, server.Options{Credentials: credentials, Password: cfg.Password, TrustProxy: trustProxy})
+	handler := server.New(eng, server.Options{Version: version, MailDKIM: cfg.MailDKIMEnabled(), Credentials: credentials, Password: cfg.Password, TrustProxy: trustProxy})
 
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 120 * time.Second}
-	log.Printf("OSINT-Check %s läuft auf Port 8484", version)
+	build := runtime.Version()
+	if commit != "" {
+		build = "Commit " + commit + ", " + build
+	}
+	log.Printf("OSINT-Check %s (%s) läuft auf Port 8484", version, build)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	errc := make(chan error, 1)
