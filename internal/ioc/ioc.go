@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -314,7 +315,47 @@ func containsAny(s string, needles []string) bool {
 // hostToASCII ist austauschbar, damit Tests die Punycode-Aufrufe zählen können.
 var hostToASCII = toASCII
 
+// ObfuscatedHost meldet Hostnamen mit unsichtbaren Zeichen oder verfremdeten
+// Buchstaben (Vollbreite, Ligaturen, Mathe-Schrift, umrandete Zeichen u. a.).
+// Browser und DNS-Auflöser bilden sie nach UTS 46 auf normale Buchstaben ab,
+// aus "fir\u00adma.de" wird "firma.de". Die eigene Punycode-Umwandlung tut das
+// nicht, solche Namen würden am Filter für interne Domains vorbeigehen. Sie
+// werden deshalb nie an Dienste gesendet; echte Domains enthalten sie kaum.
+func ObfuscatedHost(host string) bool {
+	for _, r := range host {
+		if obfuscatedRune(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func obfuscatedRune(r rune) bool {
+	switch {
+	case r < 0x80:
+		return false
+	case unicode.Is(unicode.Cf, r), // unsichtbare Formatzeichen (U+00AD, U+200B, U+2060, U+FEFF ...)
+		unicode.Is(unicode.Variation_Selector, r),
+		unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r), // U+034F, Hangul-Füllzeichen ...
+		r >= 0x2000 && r <= 0x206F,                                // Leerzeichen und Satzzeichen (allgemein)
+		r >= 0x2070 && r <= 0x209F,                                // hoch- und tiefgestellt
+		r >= 0x2100 && r <= 0x214F,                                // buchstabenähnliche Symbole (\u213b, \u2121 ...)
+		r >= 0x2460 && r <= 0x24FF,                                // umrandete Zahlen und Buchstaben
+		r >= 0x3000 && r <= 0x303F,                                // CJK-Satzzeichen (\u3002)
+		r >= 0x3200 && r <= 0x33FF,                                // umrandete und quadratische CJK-Zeichen
+		r >= 0xFB00 && r <= 0xFB4F,                                // Ligaturen (\ufb01)
+		r >= 0xFF00 && r <= 0xFFEF,                                // Voll- und Halbbreite (\uff46\uff49\uff52\uff4d\uff41, \uff0e)
+		r >= 0x1D400 && r <= 0x1D7FF,                              // mathematische Schriften (\U0001d41f)
+		r >= 0x1F100 && r <= 0x1F1FF:                              // umrandete Buchstaben
+		return true
+	}
+	return false
+}
+
 func normHost(host string) (string, bool) {
+	if ObfuscatedHost(host) {
+		return "", false
+	}
 	h := strings.TrimSuffix(strings.ToLower(host), ".")
 	// DNS erlaubt höchstens 253 Zeichen und 63 je Label. Vor der Punycode-
 	// Kodierung prüfen, deren Aufwand quadratisch mit der Labellänge wächst.

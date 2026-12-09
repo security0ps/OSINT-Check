@@ -1,0 +1,54 @@
+From: Lieferant <rechnung@lieferant.de>
+Subject: Anhang
+Received: from x (x [10.0.0.5]) by mx.firma.de
+Received: from relay.lieferant.de (relay.lieferant.de [91.198.174.192]) by x
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="MIX"
+
+--MIX
+Content-Type: text/plain
+
+Im Anhang die Rechnung.
+--MIX
+Content-Type: application/octet-stream; name="rechnung.pdf.exe"
+Content-Disposition: attachment; filename="rechnung.pdf.exe"
+Content-Transfer-Encoding: base64
+
+TVqQAGZha2UtZXhlY3V0YWJsZQ==
+
+--MIX
+Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document
+Content-Disposition: attachment; filename*=UTF-8''%C3%9Cbersicht.docx
+Content-Transfer-Encoding: base64
+
+UEsDBGhhcm1sZXNzIGRvY3g=
+
+--MIX
+Content-Type: text/html; name="login.html"
+Content-Disposition: attachment; filename="login.html"
+Content-Transfer-Encoding: base64
+
+PGh0bWw+PGZvcm0gYWN0aW9uPSJodHRwOi8vc3RlYWwtY3JlZHMucnUvbG9naW4ucGhwIj48aW5w
+dXQgdHlwZT1wYXNzd29yZD48L2Zvcm0+PC9odG1sPg==
+
+--MIX
+Content-Type: message/rfc822
+Content-Disposition: attachment; filename="original.eml"
+
+From: Kollege <kollege@partner.de>
+Subject: Original
+Content-Type: multipart/mixed; boundary="IN"
+
+--IN
+Content-Type: text/plain
+
+Siehe https://inner-link.net/a
+--IN
+Content-Type: application/pdf; name="vertrag.pdf"
+Content-Disposition: attachment; filename="vertrag.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQgdGVzdA==
+--IN--
+
+--MIX--

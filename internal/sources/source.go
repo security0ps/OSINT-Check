@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -136,7 +137,8 @@ func (c *Client) base(def string) string {
 func (c *Client) do(ctx context.Context, method, url string, headers map[string]string, body io.Reader) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, url, body)
 	if err != nil {
-		return 0, nil, err
+		// Die Fehlermeldung von net/http enthält die ganze Adresse.
+		return 0, nil, errors.New("Adresse des Dienstes ist ungültig")
 	}
 	req.Header.Set("User-Agent", "OSINT-Check/1.0")
 	req.Header.Set("Accept", "application/json")
@@ -152,7 +154,7 @@ func (c *Client) do(ctx context.Context, method, url string, headers map[string]
 		if ctx.Err() != nil {
 			return 0, nil, ctx.Err()
 		}
-		return 0, nil, fmt.Errorf("Dienst nicht erreichbar: %s", hostOnly(url))
+		return 0, nil, fmt.Errorf("Dienst nicht erreichbar: %s", SafeHost(url))
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
@@ -162,12 +164,16 @@ func (c *Client) do(ctx context.Context, method, url string, headers map[string]
 	return resp.StatusCode, data, nil
 }
 
-func hostOnly(u string) string {
-	u = strings.TrimPrefix(strings.TrimPrefix(u, "https://"), "http://")
-	if i := strings.IndexByte(u, '/'); i >= 0 {
-		return u[:i]
+// SafeHost gibt nur Host und Port einer Adresse zurück, für Logs und
+// Fehlermeldungen. Pfad, Query, Fragment und Zugangsdaten können Tokens
+// enthalten und werden nie ausgegeben. Ist die Adresse nicht lesbar, kommt ein
+// fester Platzhalter statt der Eingabe zurück.
+func SafeHost(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return "(Adresse nicht lesbar)"
 	}
-	return u
+	return strings.ToLower(u.Host)
 }
 
 // httpError übersetzt Statuscodes. notFound wird vom Aufrufer vorher behandelt.

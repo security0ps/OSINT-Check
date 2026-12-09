@@ -118,6 +118,10 @@ func newLocalList(lc ListConfig) (*Source, *localList, error) {
 	}
 	var auth string
 	if lc.AuthEnv != "" {
+		// Der Token würde bei http:// unverschlüsselt übertragen.
+		if u.Scheme != "https" {
+			return nil, nil, fmt.Errorf("Liste %s: auth_env nur mit einer https://-Adresse", lc.ID)
+		}
 		if !reEnvName.MatchString(lc.AuthEnv) {
 			return nil, nil, fmt.Errorf("Liste %s: auth_env %q ist kein gültiger Variablenname", lc.ID, lc.AuthEnv)
 		}

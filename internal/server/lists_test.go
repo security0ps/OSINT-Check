@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -116,5 +118,30 @@ func TestSlug(t *testing.T) {
 		if got := slug(in); got != want {
 			t.Errorf("slug(%q) = %q, erwartet %q", in, got, want)
 		}
+	}
+}
+
+func TestWebListLogHidesURLSecrets(t *testing.T) {
+	const tok = "GEHEIMTOKEN123"
+	rt := listTransport{"/" + tok + "/Hashwerte.txt": "44d88612fea8a8f36de82e1278abb02f\n"}
+	s, _, _ := keyServer(t, rt, map[string]string{})
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	defer log.SetOutput(os.Stderr)
+	for _, u := range []string{
+		"http://feeds.example/" + tok + "/Hashwerte.txt?key=" + tok, // Erfolg
+		"http://feeds.example/" + tok + "/Fehlt.txt?key=" + tok,     // 404
+		"HTTP://feeds.example/%zz" + tok,                            // nicht lesbar
+	} {
+		w := authenticatedRequest(s, "PUT", "/api/lists", local, `{"name":"Feed","url":"`+u+`"}`, nil)
+		if strings.Contains(w.Body.String(), tok) {
+			t.Errorf("%s: Antwort enthält den Token: %s", u, w.Body.String())
+		}
+	}
+	if !strings.Contains(logs.String(), "gespeichert") {
+		t.Fatalf("Erfolg nicht geloggt: %s", logs.String())
+	}
+	if strings.Contains(logs.String(), tok) {
+		t.Fatalf("Log enthält den Token: %s", logs.String())
 	}
 }

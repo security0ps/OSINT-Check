@@ -1,11 +1,12 @@
 # OSINT-Check
 
-Checks URLs, hashes, IPs, domains and local files against several threat intelligence services in parallel. The web interface (German and English) runs with Docker Compose behind Caddy.
-![OSINT-Check interface showing indicator results and a local MISP list](docs/images/screenshot.png)
+Checks URLs, hashes, IPs, domains, local files and emails (.eml) against several threat intelligence services in parallel. The web interface (German and English) runs with Docker Compose behind Caddy.
+![File check: two local files are hashed in the browser; one hash is flagged as malicious by several sources, the other has no findings (example data)](docs/images/screenshot-files.png)
 
 ```text
-Input (text or file)
+Input (text, file or email)
         │  File: the SHA-256 is computed in the browser, the file stays local
+        │  Email: analyzed in memory on the server, only extracted indicators are checked
         ▼
 Detection and normalization ──► internal values: local lists only
         │
@@ -72,7 +73,7 @@ sudo chmod 600 /opt/osint-check/deploy/.env
 cd /opt/osint-check/deploy && sudo docker compose up -d --wait
 ```
 
-Back up `.env` and `config/config.json` separately, e.g. in a password manager or the server backup. They are the only files that cannot be restored from GitHub.
+Back up the settings and the `app_data` volume as described in [INSTALL.md](INSTALL.md#backup-and-restore).
 
 Open the configured HTTPS address. During the first setup, enter the code from the last command and choose a team password with at least 12 characters. The code is valid once and is renewed if the service restarts before setup. If a password is already set through the environment or configuration, there is no code and you can sign in directly.
 
@@ -121,7 +122,7 @@ Run these commands in `/opt/osint-check/deploy` (with `sudo`, or as a member of 
 (
   set -e
   cd /opt/osint-check
-  sudo git log --oneline -1  # note the current version for a rollback
+  sudo git rev-parse HEAD | sudo tee /root/osint-previous-version  # for a rollback
   sudo git switch main
   sudo git pull --ff-only origin main
   cd deploy
@@ -130,7 +131,7 @@ Run these commands in `/opt/osint-check/deploy` (with `sudo`, or as a member of 
 )
 ```
 
-The last line prints the running version ("OSINT-Check … läuft auf Port 8484"). `.env`, `config/` and `certs/` are excluded from Git and stay unchanged. The password hash, web keys, web lists and certificates live in Docker volumes and are kept. Your own changes to `Caddyfile` or `docker-compose.yml` are kept as well. If `git pull` reports that they would be overwritten: `git stash`, `git pull`, `git stash pop`, and resolve any conflict markers by hand. Roll back with `sudo git checkout <commit>` and `sudo docker compose up -d --build` again; return to the latest version with the update block above. Everyone is signed out during an update.
+The last line prints the running version ("OSINT-Check … läuft auf Port 8484"). `.env`, `config/` and `certs/` are excluded from Git and stay unchanged. The password hash, web keys, web lists and certificates live in Docker volumes and are kept. Your own changes to `Caddyfile` or `docker-compose.yml` are kept as well. If `git pull` reports that they would be overwritten, follow [Updating with own changes](INSTALL.md#updating-with-own-changes); never start the update while your `Caddyfile` is stashed, it holds the IP allowlist. Roll back with `sudo git checkout "$(sudo cat /root/osint-previous-version)"` and `sudo docker compose up -d --build --wait` in `deploy`; return to the latest version with the update block above. Everyone is signed out during an update.
 
 **Start from scratch:**
 
@@ -141,7 +142,7 @@ sudo docker compose down -v --rmi local     # delete containers, volumes and the
 cd / && sudo rm -rf /opt/osint-check
 ```
 
-This also deletes the password, web keys, web lists and certificates. With `tls internal`, the new root certificate must be distributed again afterwards. To reset only the app and keep the certificates: `sudo docker compose down`, `sudo docker volume rm deploy_app_data` (check the name with `sudo docker volume ls`), `sudo docker compose up -d`.
+This also deletes the password, web keys, web lists and certificates. With `tls internal`, the new root certificate must be distributed again afterwards. To reset only the app and keep the certificates: `sudo docker compose down`, `sudo docker volume rm <folder>_app_data` (the name starts with the Compose project, usually the folder name `deploy`; check it with `sudo docker volume ls`), `sudo docker compose up -d`.
 
 **HTTPS inspection (SSL scanning) on Ubuntu.** If the company proxy inspects outgoing API connections, its CA must be in the Docker host's certificate store. If `/etc/ssl/certs/ca-certificates.crt` exists on the host as a bundle file, add this line under `services.app.volumes` in `deploy/docker-compose.yml`:
 
@@ -185,7 +186,7 @@ The tool can download block lists that a web server in the company network provi
 | `group` | Lists from the same origin together count as **one** vote. Give all exports from one MISP instance the same group |
 | `verdict` | Assessment for matches: `malicious` (default), `suspicious` or `clean` (allowlist) |
 | `refresh_minutes` | How long a downloaded list is valid, default 15, allowed 1 to 1440 |
-| `auth_env` | Optional: name of a variable from `.env` whose value is sent as the `Authorization` header, e.g. a MISP auth key for `/attributes/text/download/…` |
+| `auth_env` | Optional: name of a variable from `.env` whose value is sent as the `Authorization` header, e.g. a MISP auth key for `/attributes/text/download/…`. Only allowed with an `https://` address; with `http://` the service does not start |
 
 **Format:** one value per line (hash, IP, network in CIDR notation, domain or URL). Empty lines and lines starting with `#` are skipped. For CSV or tab-separated lines, the first recognizable value counts and further columns are ignored. Values are normalized like the input: hashes regardless of case, URLs regardless of `http`/`https`. A URL also matches if its host is on the list as a domain or IP. A list may be at most 32 MB.
 
@@ -207,16 +208,52 @@ The tool can download block lists that a web server in the company network provi
 - Local lists also check **internal values** (private IPs, your own domains), because nothing leaves the company network.
 - An invalid entry in `local_lists` prevents the start; `docker compose logs app` names the reason. Invalid or duplicate lists from the web interface are skipped with a log message.
 - The app container must be able to reach the web server. If `HTTPS_PROXY` or `HTTP_PROXY` is set, add the web server to `NO_PROXY`. For HTTPS with your own CA, mount the CA as described under "HTTPS inspection".
-- Over plain HTTP, someone on the network can modify the list in transit. Use HTTPS where possible.
+- Over plain HTTP, someone on the network can modify the list in transit. Use HTTPS where possible. Lists without authentication may stay on HTTP inside the company network.
+- Logs and error messages show only the list's ID and host, never the path or query of its address (they may contain tokens).
+
+## Email analysis
+
+![Email analysis: the sender is not confirmed by DKIM, warnings, and the extracted indicators grouped by attachments, sender and links (example data with fictional domains)](docs/images/screenshot-email.png)
+
+Select **Analyze email …** or drop an `.eml` file onto the input area. Outlook `.msg` files are not supported. Outlook on the web, the new Outlook and Thunderbird can save emails as `.eml`.
+
+The email is sent to the OSINT-Check server, parsed in memory and discarded. Nothing is stored, and the log only records counts. The tool never opens, renders or runs anything from the email: attachments are only hashed, HTML is only searched for links and never displayed, and no address from the email is ever loaded.
+
+**What is shown in the email card:**
+
+- Sender, Reply-To, Return-Path, date and the delivering mail server
+- **Sender confirmed or not (own check):** OSINT-Check verifies the DKIM signatures of the email itself and fetches the signing key and the DMARC record of the sender domain via DNS. The sender (`From`) counts as confirmed if a valid signature comes from the same domain, or from the same organizational domain unless the DMARC record requires an exact match (`adkim=s`). If the domain publishes `p=reject` or `p=quarantine` and the sender is not confirmed, this is shown as a strong warning. A signature can also fail because the email was modified on the way (forwarding, disclaimers, mailing lists) or because the key was replaced since. SPF is not verified by OSINT-Check itself: it would need the IP your mail server saw at delivery, and it only covers the technical sender (Return-Path), not the visible one. At most 5 signatures with at most 200 signed header fields each are checked, every DNS lookup has a 4-second limit and the check uses a 10-second context deadline (not a hard CPU execution limit). An email with more than one `From` header or several addresses in it is never confirmed and gets a warning, because the signature may cover a different sender than the one shown. The headers are read with the same code as the signature check; if they cannot be read completely and unambiguously, the sender is never confirmed either. If the DMARC record cannot be retrieved, only a signature of exactly the sender domain confirms the sender. To switch it off (no DNS lookups to the sender's domain), set `"mail_dkim": false` in `config.json`
+- SPF, DKIM and DMARC as stated by the receiving mail server in the topmost `Authentication-Results` header, with the server that added it (authserv-id) and the header itself. **These results are taken over, not recalculated.** The results are only reliable if the topmost header was added by your own mail server, for example when the email was saved from your own mailbox. Older headers could be forged by the sender and are never used, even if the topmost one says `none`. Comments, quoted values and escape characters in the header are parsed according to RFC 8601, so text inside them is never read as a result. Without `Authentication-Results`, the topmost `Received-SPF` header is shown instead
+- Links from the text, the HTML (including hidden targets behind link text, forms and meta refreshes), HTML attachments and forwarded emails. Punctuation directly after a URL in plain text (such as `.`, `!` or an unmatched `)`) is not treated as part of the URL; the email card shows what was cut off
+- Attachments with name, type, size and SHA-256, including attachments of forwarded emails
+
+**Warnings:** Reply-To or Return-Path with a different domain than the sender, failed or missing SPF/DKIM/DMARC, link text that shows a different domain than the actual target, links with personal data or tokens, links to file sharing services, attachments that can run code (e.g. `.exe`, `.js`, `.lnk`, `.iso`, `.html`, macro-enabled Office formats such as `.docm`), double extensions such as `invoice.pdf.exe`, and file names with direction characters.
+
+**What is checked:**
+
+| Value | Checked |
+|---|---|
+| Attachment hashes, the delivering server's IP, the domains of sender, Reply-To and Return-Path | automatically |
+| Domains of links | automatically, except file sharing services such as Dropbox, OneDrive/SharePoint, Google Drive or WeTransfer (the domain says nothing there) |
+| Full URLs | only when ticked in the email card, then **Also check selected URLs** |
+
+Full URLs in emails often contain personal data: unsubscribe links with the recipient's address, password reset links or tracking IDs. Links to file sharing services are the access to the file itself; checking them shares that access with the services. The email card marks such links.
+
+**Limits:** at most 25 MB per email, 300 MIME parts, 10 levels of nesting, 3 forwarded emails inside each other, 50 MB of decoded content and 500 different links. At most two emails are analyzed at the same time. When a limit is reached, the email card says so. At most 100 values are checked at once; values above the limit are listed under the results as not checked. **Also check selected URLs** checks only the newly ticked URLs (at most 100) and adds them to the same results; earlier findings stay.
+
+All exports state whether the check is complete, incomplete (values above the limit, unrecognized values, errors or quota limits), cancelled or still running, and for each value how it was selected (input, automatic, selected or deferred). Values that were not checked are listed too. The report and the JSON export also include the email summary (also without a check, e.g. if the email has no checkable values) and the origin of each value. The CSV export has one row per value and source with the columns "File / origin" and "Selection", rows for values that were not checked and a last row with the state, but no email summary. File names from local hashing belong to one check only and are never carried over to a later check of the same hash. Exports with full URLs can contain personal data; treat them accordingly. In the report, all text from the email or from services is escaped, so it cannot create links, images or HTML.
 
 ## Investigate further
 
 The details of every value include buttons for ANY.RUN TI Lookup, ANY.RUN Safebrowsing (URLs and domains, starts a session with the value) and Joe Sandbox. They open the service's page and copy the value to the clipboard. Whether ANY.RUN's search link fills in the value directly is not guaranteed; it is then ready to paste. You need an account with the service. Free analyses are public there, so do not submit confidential files or URLs. Internal values get no buttons.
 
+After signing in, the footer shows the running version and links to this repository and its documentation. The tool itself never contacts GitHub.
+
 ## What goes where
 
 - **Files:** only the SHA-256 hash leaves the browser. File name and content stay local.
-- **Internal values:** private IPs, host names such as `.local` or `.corp` and all domains from `internal_domains` are never sent to external services. Only your own lists check them.
+- **Emails:** the email goes to the OSINT-Check server, not to the services. Only the selected indicators are sent on: domains, IPs and hashes, full URLs only if you tick them. Subject, text and recipients are never sent. For the DKIM check, the server asks DNS for the signing key and DMARC record of the sender domain; whoever runs that domain's DNS can see that a lookup happened (switch off with `"mail_dkim": false`).
+- **Internal values:** private IPs, host names such as `.local` or `.corp` and all domains from `internal_domains` are excluded from external services when recognized as internal. Only your own lists check recognized internal values. See the Unicode limitation below. Host names with invisible characters or disguised letters (full-width, ligatures, mathematical letters and similar) are never sent either, because browsers and DNS resolvers map them to normal letters (`intranet.fir\u00adma.de` becomes `intranet.firma.de`); in emails such links get a warning.
 - **Everything else:** the value is sent to the services and is probably logged there. URLs from emails often contain tokens or addresses; the tool warns about typical parameters but still sends the URL.
 - **New scans:** the tool does not start scans or upload anything, it only queries existing data. Unknown files therefore stay "No finding".
 
@@ -248,9 +285,17 @@ The abuse.ch services together count as one vote. A domain registered less than 
 
 ## Known limitations
 
+- Internal-domain filtering does not fully normalize all equivalent Unicode domain spellings. Some variants may bypass the exclusion and be sent to configured external services, including a URL path and query when a full URL is checked. This is a known limitation; do not rely on this filter as the sole protection for confidential URLs.
+
 - The integrations are tested with responses based on the documentation, not yet against the real services. When first using the tool, check every source once with a known value.
 - Daily counters are kept in memory and start at 0 after a restart.
 - With 4 requests per minute, 100 values take about 25 minutes at VirusTotal. The interface must stay open; abandoned checks end after 3 minutes.
 - In company networks, set `HTTPS_PROXY` and `NO_PROXY` in the service environment if needed.
 - Domain age: not every TLD publishes the registration date via RDAP; it then shows "not published". `data.iana.org` and the registries' RDAP servers must be reachable.
 - If the Feodo list cannot be updated after its one-hour cache expires, the source is shown as an error. Stale Feodo data is not used as a current check.
+- DKIM check of emails: the server must be able to resolve DNS TXT records. If DNS is blocked, the sender shows "no result" instead of confirmed or not confirmed.
+
+## Third-party code
+
+- `golang.org/x/net` (HTML parser and public suffix list), vendored in `vendor/`, BSD license
+- `internal/thirdparty/msgauth`: the `dkim` and `dmarc` packages of [go-msgauth](https://github.com/emersion/go-msgauth) v0.7.1, MIT license; see the README there for the local modifications

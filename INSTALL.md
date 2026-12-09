@@ -86,7 +86,9 @@ Sign in and open **Sources**:
 - Enter the API keys of the services you use and click **Test and save**.
 - Under **Own lists**, add block lists from a web server in your network (e.g. MISP exports, one value per line).
 
-Back up `.env` and `config/config.json`, e.g. in a password manager or the server backup. They are the only files that cannot be restored from GitHub.
+## 7. Back up
+
+Set up the backup described in [Backup and restore](#backup-and-restore).
 
 ## Updating to a new version
 
@@ -94,7 +96,8 @@ When a new version is published on GitHub:
 
 ```bash
 cd /opt/osint-check
-sudo git log --oneline -1            # note the current version
+sudo git rev-parse HEAD | sudo tee /root/osint-previous-version   # for a rollback
+sudo git switch main                 # needed after a rollback
 sudo git pull --ff-only origin main
 cd deploy
 sudo docker compose up -d --build --wait
@@ -102,12 +105,92 @@ sudo docker compose up -d --build --wait
 
 Reload the page in the browser (Ctrl+Shift+R). The password, API keys, lists and certificates are kept. Everyone is signed out.
 
-If `git pull` reports that your changes to `Caddyfile` or `docker-compose.yml` would be overwritten, run `sudo git stash`, then the update commands, then `sudo git stash pop`.
+The first line of `sudo docker compose logs app` shows the running version, commit and Go version. To include the commit, start with `sudo OSINT_COMMIT=$(sudo git rev-parse --short HEAD) docker compose up -d --build --wait` (`git` needs `sudo` because the folder belongs to `root`).
+
+### Updating with own changes
+
+If `git pull` reports that your changes to `Caddyfile` or `docker-compose.yml` would be overwritten:
+
+```bash
+cd /opt/osint-check
+sudo git stash
+sudo git pull --ff-only origin main && sudo git stash pop
+```
+
+Only continue if both commands succeed. If `git pull` fails, run `sudo git stash pop` to get your files back. If `git stash pop` reports a conflict, the running service is not affected. Resolve the conflict in the named file, run `sudo git diff` to check that your IP allowlist is still there, then `sudo git stash drop`. Never run `docker compose up` while your changes are stashed: the service would start with the default `Caddyfile` and without your IP allowlist.
+
+Then start:
+
+```bash
+cd deploy
+sudo docker compose up -d --build --wait
+sudo docker compose restart caddy   # only if the Caddyfile changed
+```
+
+Caddy reads the `Caddyfile` only when it starts, so a changed `Caddyfile` needs `restart caddy`.
 
 To go back to the previous version:
 
 ```bash
 cd /opt/osint-check
-sudo git checkout <noted version>
+sudo git checkout "$(sudo cat /root/osint-previous-version)"
 cd deploy && sudo docker compose up -d --build --wait
+```
+
+## Backup and restore
+
+The backup consists of two parts. Both contain secrets (API keys, password hash, `.env`): store them encrypted, e.g. with `gpg -c` or in an encrypted backup system, and never commit them to Git.
+
+| Part | Contents |
+|---|---|
+| Settings | `.env`, `config/`, `Caddyfile` and `docker-compose.yml` (with your changes) |
+| `app_data` volume | password hash, API keys and lists from the web interface |
+| `caddy_data` volume | only needed with `tls internal`: Caddy's root certificate, which the clients trust |
+
+The commands find the volumes through the containers (`--volumes-from`), so they work whatever the Compose project or folder is called. Run them in the folder with `docker-compose.yml`. `${APP:?}` stops with an error if the container is not found.
+
+```bash
+cd /opt/osint-check/deploy
+sudo mkdir -p -m 700 /root/osint-backup
+sudo tar czf /root/osint-backup/settings.tgz .env config Caddyfile docker-compose.yml
+APP=$(sudo docker compose ps -aq app)
+sudo docker compose stop app
+sudo docker run --rm --volumes-from "${APP:?app container not found}:ro" -v /root/osint-backup:/backup alpine:3.24.4 tar czf /backup/app_data.tgz -C /data .
+sudo docker compose start app
+# only with tls internal:
+CADDY=$(sudo docker compose ps -aq caddy)
+sudo docker run --rm --volumes-from "${CADDY:?caddy container not found}:ro" -v /root/osint-backup:/backup alpine:3.24.4 tar czf /backup/caddy_data.tgz -C /data .
+sudo chmod 600 /root/osint-backup/*
+```
+
+Then encrypt the files and move them to your backup storage.
+
+**Restore** on a new server that has the code under `/opt/osint-check` (steps 1 and 2):
+
+```bash
+cd /opt/osint-check/deploy
+sudo tar xzf /root/osint-backup/settings.tgz
+sudo docker compose create --build
+APP=$(sudo docker compose ps -aq app)
+sudo docker run --rm --volumes-from "${APP:?app container not found}" -v /root/osint-backup:/backup alpine:3.24.4 tar xzf /backup/app_data.tgz -C /data
+# only with tls internal:
+CADDY=$(sudo docker compose ps -aq caddy)
+sudo docker run --rm --volumes-from "${CADDY:?caddy container not found}" -v /root/osint-backup:/backup alpine:3.24.4 tar xzf /backup/caddy_data.tgz -C /data
+sudo docker compose up -d --wait
+```
+
+`tar` keeps the owner and permissions of the files. Test the restore once on a separate test server before you rely on it.
+
+## Updating the base images
+
+Go, Alpine and Caddy are pinned to fixed versions so that a build is reproducible. Check for new versions about once a month and after Go or Caddy security announcements:
+
+- Go and Alpine: `GO_IMAGE` and `RUNTIME_IMAGE` at the top of `Dockerfile`, and `go-version` in `.github/workflows/linux.yml`
+- Caddy: `image:` of the `caddy` service in `deploy/docker-compose.yml`
+
+Then run `sudo docker compose up -d --build --wait`. To also pin the exact image content, add the digest after the tag, for example `golang:1.27.4-alpine@sha256:…`. Show the digest with:
+
+```bash
+sudo docker pull golang:1.27.4-alpine
+sudo docker image inspect --format '{{index .RepoDigests 0}}' golang:1.27.4-alpine
 ```
