@@ -21,6 +21,16 @@ Three hits from abuse.ch services count as **one vote**. A malicious verdict wit
 
 [Try different combinations in the verdict simulator](https://osint-check.netlify.app/#verdict) · [See the assessment rules](#assessment)
 
+## Community and license
+
+OSINT-Check is a free, source-available community project maintained by **security0ps**. Individuals and organizations can run it internally, modify it and share free forks under the [OSINT-Check Community License v1.0](LICENSE).
+
+**You can charge for your work.** For example, an analyst can investigate a client's incident and bill for the analysis and report. You may also charge for installation, training and support. Selling the software, bundling it into a paid product or charging customers for access to a hosted instance or API is prohibited. [Third-party licenses and provider terms](THIRD_PARTY_NOTICES.md) apply separately.
+
+Development uses Claude by Anthropic and Codex by OpenAI for implementation, review, documentation and testing. This is an independent project with no affiliation with or endorsement by either company.
+
+[Contribute](CONTRIBUTING.md) · [Report a security issue privately](SECURITY.md) · [Read the full license](LICENSE)
+
 ## Before your first check
 
 1. Follow the [installation guide](INSTALL.md) to set up Docker Compose, Caddy and your team password. Restrict access to your network or VPN.

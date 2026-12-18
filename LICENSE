@@ -1,0 +1,74 @@
+OSINT-Check Community License v1.0
+
+Copyright (c) 2026 security0ps and OSINT-Check contributors
+
+1. Scope
+
+This license covers the OSINT-Check code, documentation and other original
+project materials distributed with it (the "Software"). References to the
+Software include modified versions and forks. Each rights holder grants
+only rights they hold. Third-party components remain under their own
+licenses. See THIRD_PARTY_NOTICES.md.
+
+2. Permissions
+
+Subject to these terms, each rights holder grants you a worldwide,
+non-exclusive, royalty-free license to use, run, copy, study, modify and
+redistribute the Software. These permissions apply to individuals and
+organizations, including businesses, public bodies and nonprofits.
+
+You may run the Software internally for any lawful purpose. You may also
+provide free access to the Software and distribute original or modified
+copies at no charge under section 4.
+
+3. Paid professional work and prohibited sales
+
+You may charge for your own work, including security analysis, incident
+response, consulting, installation, customization, training and support.
+For example, a consultant may use OSINT-Check to investigate a client
+incident and charge for the investigation and the resulting report.
+A contractor may install a free copy on a client's own systems and charge
+for the installation. Clients may use their own copies under this license.
+
+You may not sell, rent or license the Software for a fee, bundle it into a
+paid product or provide paid access to its functionality. This includes
+paid hosting, managed instances, subscriptions, white-label services and
+customer-facing APIs that provide the Software's functionality for a fee.
+
+This restriction applies even if the Software is modified, renamed or
+included at no separate charge in a paid offering. You may not require a
+purchase or a service contract to obtain a copy or access. The distinction
+is what the customer buys. You may charge for professional work performed
+with the Software, but not for the Software itself or for access to it.
+
+4. Sharing copies and changes
+
+When distributing the Software, in source or binary form, you must:
+
+- Provide it free of charge under this same license, without additional
+  restrictions on the rights granted here.
+- Include this license and preserve copyright, attribution and third-party
+  notices, including THIRD_PARTY_NOTICES.md and applicable license texts.
+- Clearly identify modified versions and summarize your changes.
+
+You do not have to publish private modifications. Reports and other
+analysis results do not become subject to this license merely because
+you used the Software to create them. Rights in third-party data and
+provider terms still apply.
+
+5. Other rights
+
+No rights to third-party services, API credentials or third-party data
+are granted. This license does not authorize you to imply endorsement by
+the project or its contributors. Rights you have under applicable law
+independently of this license are unaffected.
+
+6. Warranty and liability
+
+The Software is provided as is, without warranties of any kind, express
+or implied, including merchantability, fitness for a particular purpose
+and non-infringement. Results may be inaccurate or incomplete. To the
+extent permitted by applicable law, the rights holders and contributors
+are not liable for claims or damages arising from the Software or its use.
+Nothing here excludes liability that applicable law does not allow to be
+excluded.
