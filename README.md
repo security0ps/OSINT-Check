@@ -1,31 +1,51 @@
 # OSINT-Check
 
-Checks URLs, hashes, IPs, domains, local files and emails (.eml) against several threat intelligence services in parallel. The web interface (German and English) runs with Docker Compose behind Caddy.
+Investigate suspicious emails, links and files in a self-hosted web app. Compare threat intelligence sources side by side and see how conflicting results affect the verdict.
+
+[**Try the interactive demo**](https://osint-check.netlify.app/) · [**Install with Docker Compose**](INSTALL.md) · [Update](INSTALL.md#updating-to-a-new-version) · [Releases](https://github.com/security0ps/OSINT-Check/releases)
 
 ![File check: two local files are hashed in the browser; one hash is flagged as malicious by several sources, the other has no findings (example data)](docs/images/screenshot-files.png)
 
-```text
-Input (text, file or email)
-        │  File: the SHA-256 is computed in the browser, the file stays local
-        │  Email: analyzed in memory on the server, only extracted indicators are checked
-        ▼
-Detection and normalization ──► internal values: local lists only
-        │
-        ▼
-Queue per service (rate limits, 1 h cache)
-        │
-        ▼
-VirusTotal · AbuseIPDB · urlscan.io · URLhaus · MalwareBazaar
-ThreatFox · AlienVault OTX · CIRCL hashlookup · Feodo Tracker
-Domain age (RDAP) · own lists in the company network (e.g. MISP)
-        │
-        ▼
-Rule-based assessment · details per source · export (CSV, JSON, report)
-```
+## What you can check
+
+- **Emails** — Drop an `.eml` file to review sender authentication, misleading links and attachment hashes. Choose which full URLs to check.
+- **Files** — Calculate SHA-256 hashes in your browser and look up existing reports without uploading the files.
+- **Indicators** — Check up to 100 URLs, domains, IP addresses or hashes at once, including defanged values.
+- **Internal data** — Match indicators against your own lists, including [MISP exports](#own-lists-eg-misp-exports).
+
+The interface supports English and German. Export results as CSV, JSON or a Markdown report.
+
+## How to read a verdict
+
+Three hits from abuse.ch services count as **one vote**. A malicious verdict with high confidence requires at least two independent sources and no conflicting evidence. **No finding** means the responding sources found no relevant match. It does not establish that the indicator is safe.
+
+[Try different combinations in the verdict simulator](https://osint-check.netlify.app/#verdict) · [See the assessment rules](#assessment)
+
+## Before your first check
+
+1. Follow the [installation guide](INSTALL.md) to set up Docker Compose, Caddy and your team password. Restrict access to your network or VPN.
+2. Review [provider terms and quotas](#licenses-of-the-free-plans) before using the tool at work. Add API keys under **Sources**.
+3. Configure `internal_domains` and review [what leaves your network](#what-goes-where). Some equivalent Unicode spellings can bypass domain exclusions. Do not rely on filtering alone to protect confidential URLs.
+
+**Files and emails follow different paths.** Standalone files stay in the browser. The full `.eml` goes to your own server for in-memory analysis. External providers can receive extracted indicators. Sender verification also uses DNS by default.
+
+## Sources
+
+| Purpose | Sources |
+|---|---|
+| Reputation and threat intelligence | VirusTotal, AbuseIPDB, urlscan.io, AlienVault OTX |
+| Malware and botnet indicators | URLhaus, MalwareBazaar, ThreatFox, Feodo Tracker |
+| Known file hashes and domain age | CIRCL hashlookup, RDAP |
+| Your own intelligence | Local lists such as MISP exports |
+
+The sources used for each check depend on the indicator type and your configuration.
 
 ## Licenses of the free plans
 
-Check these before using the tool at work. Information as of November 2026.
+Check each provider's current terms before deployment. The following summary dates from November 2026.
+
+<details>
+<summary>View free plan limits, key requirements and business use restrictions</summary>
 
 | Service | Key | Free limit | Use in a company |
 |---|---|---|---|
@@ -40,29 +60,39 @@ Check these before using the tool at work. Information as of November 2026.
 
 The tool does not enforce licenses. Enter paid limits under `limits` in `config.json` and disable individual services with `disabled_sources`. Using several free accounts to get around limits is prohibited by VirusTotal and AbuseIPDB.
 
+</details>
+
 ## Installation with Docker Compose
 
-For a step-by-step setup from scratch and updates, see [INSTALL.md](INSTALL.md). This section adds background and options.
+[First installation](INSTALL.md) · [Updating to a new version](INSTALL.md#updating-to-a-new-version) · [Updating with local changes](INSTALL.md#updating-with-own-changes) · [Backup and restore](INSTALL.md#backup-and-restore)
 
-You need Docker with Compose and Git. The configuration lives in `deploy/`.
+The commands below assume a root-owned installation in `/opt/osint-check`. Keep your local `.env`, `config/` and `certs/` when updating. Back up the settings and Docker volumes before making changes.
 
-Install the tool under `/opt/osint-check`, not in a personal home directory. If that account is removed, `.env`, `config/` and `certs/` would be lost with it, and other admins could not manage the service. The folder belongs to `root`; admins work in it with `sudo`. All commands below assume this path; adjust it if you install elsewhere.
+<details>
+<summary>Network access, first sign-in and API key precedence</summary>
 
-**First installation**
+**Before you start:**
 
-```bash
-sudo git clone https://github.com/security0ps/OSINT-Check.git /opt/osint-check
-cd /opt/osint-check/deploy
-sudo cp -i .env.example .env
-sudo chmod 600 .env                       # then set SITE_ADDRESS: sudo nano .env
-sudo mkdir -p config
-sudo cp -i config.example.json config/config.json   # add your own domains
-sudo chmod 644 config/config.json         # contains no secrets, the service runs without root
-sudo docker compose up -d --build --wait
-sudo docker compose exec app cat /data/setup-code
-```
+1. Point the host name's DNS record to the server.
+2. Only open ports 80 and 443 in the firewall. Port 8484 stays internal.
+3. For a purely internal host name, enable the `tls internal` line in `deploy/Caddyfile` or use a company certificate.
+4. Preferably do not expose the tool to the internet, only to the company network or VPN. `Caddyfile` contains a template for an IP allowlist.
+5. Add all your own domains under `internal_domains`. `*.example.com` and internationalized domain names work too.
 
-Members of the `docker` group can run `docker compose` without `sudo`; `git`, `cp` and editing `.env` still need it.
+Open the configured HTTPS address. During the first setup, enter the code from `sudo docker compose exec app cat /data/setup-code` in `deploy/` and choose a team password with at least 12 characters. The code is valid once and is renewed if the service restarts before setup. If a password is already set through the environment or configuration, there is no code and you can sign in directly.
+
+You can set API keys in two ways: in `.env` (`OSINT_VIRUSTOTAL_KEY` etc.) or after signing in under **Sources** in the web interface. Anyone with the team password can do this. **A key from the web interface overrides the key for the same service from `.env`**, also after restarts. If you later change a key in `.env`, remove the web key under **Sources** with "Remove web key"; the key from `.env` then applies again. The three abuse.ch sources share one key.
+
+A new key is tested with the service before it is saved, using a request that requires a valid key. It is saved only if the service accepts it. If the service rejects it or cannot be reached, nothing is saved and the previous key stays active. An empty entry or one made only of spaces is rejected and does not change the saved key. Feedback appears directly next to the key's form. The test may count as one request against the service's quota.
+
+API clients remove a web key with `PUT /api/key` and `{"name": "...", "remove": true}`. For compatibility with earlier versions, an exactly empty `value` also removes it.
+
+The `app_data` volume contains the salted password hash, the API keys and the lists added in the web interface. Keys are needed in plain text for requests. Protect the volume and its backups like your `.env`. The volume is kept when the container is replaced. `docker compose down -v` deletes the volumes including the credentials.
+
+</details>
+
+<details>
+<summary>Move an existing installation out of a home directory</summary>
 
 **Moving an existing installation out of a home directory** (example: `~/osint-check`). The password, web keys and lists are kept because Docker finds the volumes by the folder name `deploy`, which does not change:
 
@@ -76,25 +106,12 @@ cd /opt/osint-check/deploy && sudo docker compose up -d --wait
 
 Back up the settings and the `app_data` volume as described in [INSTALL.md](INSTALL.md#backup-and-restore).
 
-Open the configured HTTPS address. During the first setup, enter the code from the last command and choose a team password with at least 12 characters. The code is valid once and is renewed if the service restarts before setup. If a password is already set through the environment or configuration, there is no code and you can sign in directly.
-
-You can set API keys in two ways: in `.env` (`OSINT_VIRUSTOTAL_KEY` etc.) or after signing in under **Sources** in the web interface. Anyone with the team password can do this. **A key from the web interface overrides the key for the same service from `.env`**, also after restarts. If you later change a key in `.env`, remove the web key under **Sources** with "Remove web key"; the key from `.env` then applies again. The three abuse.ch sources share one key.
-
-A new key is tested with the service before it is saved, using a request that requires a valid key. It is saved only if the service accepts it. If the service rejects it or cannot be reached, nothing is saved and the previous key stays active. An empty entry or one made only of spaces is rejected and does not change the saved key. Feedback appears directly next to the key's form. The test may count as one request against the service's quota.
-
-API clients remove a web key with `PUT /api/key` and `{"name": "...", "remove": true}`. For compatibility with earlier versions, an exactly empty `value` also removes it.
-
-The `app_data` volume contains the salted password hash, the API keys and the lists added in the web interface. Keys are needed in plain text for requests. Protect the volume and its backups like your `.env`. The volume is kept when the container is replaced. `docker compose down -v` deletes the volumes including the credentials.
-
-**Before you start:**
-
-1. Point the host name's DNS record to the server.
-2. Only open ports 80 and 443 in the firewall. Port 8484 stays internal.
-3. For a purely internal host name, enable the `tls internal` line in `deploy/Caddyfile` or use a company certificate.
-4. Preferably do not expose the tool to the internet, only to the company network or VPN. `Caddyfile` contains a template for an IP allowlist.
-5. Add all your own domains under `internal_domains`. `*.example.com` and internationalized domain names work too.
+</details>
 
 ## Reset or change the password
+
+<details>
+<summary>Reset the team password or change OSINT_PASSWORD</summary>
 
 Run these commands in `/opt/osint-check/deploy`. Everyone is signed out afterwards; share the new password through a secure channel. Change the password when someone leaves the team.
 
@@ -110,6 +127,8 @@ Open the tool, enter the setup code and choose a new password with at least 12 c
 
 **Password set in `.env`:** if `OSINT_PASSWORD` is set, it takes precedence over the password set in the browser and there is no setup code. Change or look up the value with `sudo nano .env`, then run `sudo docker compose up -d`. `docker compose restart` does not pick up changes to `.env`. Avoid `$`, `#`, quotes and spaces in the value. To go back to setting the password in the browser, leave `OSINT_PASSWORD=` empty, run `sudo docker compose up -d` and follow the steps above.
 
+</details>
+
 ## Operation
 
 Run these commands in `/opt/osint-check/deploy` (with `sudo`, or as a member of the `docker` group).
@@ -117,33 +136,8 @@ Run these commands in `/opt/osint-check/deploy` (with `sudo`, or as a member of 
 - Reset all web keys at once: `docker compose exec app rm /data/keys.json`, then `docker compose restart app`. Remove individual keys under **Sources**.
 - The logs (in German) contain sign-ins, the number of checked values, and changes to API keys and lists, each with the client IP, but never the values or keys themselves. `docker compose logs app | grep API-Key` shows key changes, `grep "Lokale Liste"` shows list changes.
 
-**Update**
-
-```bash
-(
-  set -e
-  cd /opt/osint-check
-  sudo git rev-parse HEAD | sudo tee /root/osint-previous-version  # for a rollback
-  sudo git switch main
-  sudo git pull --ff-only origin main
-  cd deploy
-  sudo docker compose up -d --build --wait
-  sudo docker compose logs app | grep läuft
-)
-```
-
-The last line prints the running version ("OSINT-Check … läuft auf Port 8484"). `.env`, `config/` and `certs/` are excluded from Git and stay unchanged. The password hash, web keys, web lists and certificates live in Docker volumes and are kept. Your own changes to `Caddyfile` or `docker-compose.yml` are kept as well. If `git pull` reports that they would be overwritten, follow [Updating with own changes](INSTALL.md#updating-with-own-changes); never start the update while your `Caddyfile` is stashed, it holds the IP allowlist. Roll back with `sudo git checkout "$(sudo cat /root/osint-previous-version)"` and `sudo docker compose up -d --build --wait` in `deploy`; return to the latest version with the update block above. Everyone is signed out during an update.
-
-**Start from scratch:**
-
-```bash
-cd /opt/osint-check/deploy
-sudo cp .env config/config.json ~/          # optional: back up settings
-sudo docker compose down -v --rmi local     # delete containers, volumes and the built image
-cd / && sudo rm -rf /opt/osint-check
-```
-
-This also deletes the password, web keys, web lists and certificates. With `tls internal`, the new root certificate must be distributed again afterwards. To reset only the app and keep the certificates: `sudo docker compose down`, `sudo docker volume rm <folder>_app_data` (the name starts with the Compose project, usually the folder name `deploy`; check it with `sudo docker volume ls`), `sudo docker compose up -d`.
+<details>
+<summary>HTTPS inspection (SSL scanning), reverse proxies and access controls</summary>
 
 **HTTPS inspection (SSL scanning) on Ubuntu.** If the company proxy inspects outgoing API connections, its CA must be in the Docker host's certificate store. If `/etc/ssl/certs/ca-certificates.crt` exists on the host as a bundle file, add this line under `services.app.volumes` in `deploy/docker-compose.yml`:
 
@@ -163,9 +157,30 @@ Then run `docker compose up -d --force-recreate app` in `deploy/`.
 - API keys stay on the server and never appear in the interface.
 - Limits and caches apply to the whole team.
 
+</details>
+
+<details>
+<summary>Remove the installation and delete all stored data</summary>
+
+**Start from scratch:**
+
+```bash
+cd /opt/osint-check/deploy
+sudo cp .env config/config.json ~/          # optional: back up settings
+sudo docker compose down -v --rmi local     # delete containers, volumes and the built image
+cd / && sudo rm -rf /opt/osint-check
+```
+
+This also deletes the password, web keys, web lists and certificates. With `tls internal`, the new root certificate must be distributed again afterwards. To reset only the app and keep the certificates: `sudo docker compose down`, `sudo docker volume rm <folder>_app_data` (the name starts with the Compose project, usually the folder name `deploy`; check it with `sudo docker volume ls`), `sudo docker compose up -d`.
+
+</details>
+
 ## Own lists (e.g. MISP exports)
 
 The tool can download block lists that a web server in the company network provides as text files over HTTP or HTTPS, keep them in memory and search them on every check.
+
+<details>
+<summary>Configure lists, refresh intervals and stale data handling</summary>
 
 **In the web interface:** sign in, open **Sources**, section "Own lists", "Add list". Enter a name, group, the address of the text file, the assessment for matches and the reload interval, then "Load and save". The list is downloaded once right away. If it cannot be reached or contains no recognizable values, nothing is saved and the previous version stays active; the message appears next to the list form. Lists can also be edited there (e.g. a new address) and removed. They are stored in `/data/lists.json` and survive restarts and updates.
 
@@ -212,6 +227,8 @@ The tool can download block lists that a web server in the company network provi
 - Over plain HTTP, someone on the network can modify the list in transit. Use HTTPS where possible. Lists without authentication may stay on HTTP inside the company network.
 - Logs and error messages show only the list's ID and host, never the path or query of its address (they may contain tokens).
 
+</details>
+
 ## Email analysis
 
 ![Email analysis: the sender is not confirmed by DKIM, warnings, and the extracted indicators grouped by attachments, sender and links (example data with fictional domains)](docs/images/screenshot-email.png)
@@ -219,6 +236,9 @@ The tool can download block lists that a web server in the company network provi
 Select **Analyze email …** or drop an `.eml` file onto the input area. Outlook `.msg` files are not supported. Outlook on the web, the new Outlook and Thunderbird can save emails as `.eml`.
 
 The email is sent to the OSINT-Check server, parsed in memory and discarded. Nothing is stored, and the log only records counts. The tool never opens, renders or runs anything from the email: attachments are only hashed, HTML is only searched for links and never displayed, and no address from the email is ever loaded.
+
+<details>
+<summary>Sender verification, warnings, checked values and export limits</summary>
 
 **What is shown in the email card:**
 
@@ -244,6 +264,8 @@ Full URLs in emails often contain personal data: unsubscribe links with the reci
 
 All exports state whether the check is complete, incomplete (values above the limit, unrecognized values, errors or quota limits), cancelled or still running, and for each value how it was selected (input, automatic, selected or deferred). Values that were not checked are listed too. The report and the JSON export also include the email summary (also without a check, e.g. if the email has no checkable values) and the origin of each value. The CSV export has one row per value and source with the columns "File / origin" and "Selection", rows for values that were not checked and a last row with the state, but no email summary. File names from local hashing belong to one check only and are never carried over to a later check of the same hash. Exports with full URLs can contain personal data; treat them accordingly. In the report, all text from the email or from services is escaped, so it cannot create links, images or HTML.
 
+</details>
+
 ## Investigate further
 
 The details of every value include buttons for ANY.RUN TI Lookup, ANY.RUN Safebrowsing (URLs and domains, starts a session with the value) and Joe Sandbox. They open the service's page and copy the value to the clipboard. Whether ANY.RUN's search link fills in the value directly is not guaranteed; it is then ready to paste. You need an account with the service. Free analyses are public there, so do not submit confidential files or URLs. Internal values get no buttons.
@@ -255,10 +277,13 @@ After signing in, the footer shows the running version and links to this reposit
 - **Files:** only the SHA-256 hash leaves the browser. File name and content stay local.
 - **Emails:** the email goes to the OSINT-Check server, not to the services. Only the selected indicators are sent on: domains, IPs and hashes, full URLs only if you tick them. Subject, text and recipients are never sent. For the DKIM check, the server asks DNS for the signing key and DMARC record of the sender domain; whoever runs that domain's DNS can see that a lookup happened (switch off with `"mail_dkim": false`).
 - **Internal values:** private IPs, host names such as `.local` or `.corp` and all domains from `internal_domains` are excluded from external services when recognized as internal. Only your own lists check recognized internal values. See the Unicode limitation below. Host names with invisible characters or disguised letters (full-width, ligatures, mathematical letters and similar) are never sent either, because browsers and DNS resolvers map them to normal letters (`intranet.fir\u00adma.de` becomes `intranet.firma.de`); in emails such links get a warning.
-- **Everything else:** the value is sent to the services and is probably logged there. URLs from emails often contain tokens or addresses; the tool warns about typical parameters but still sends the URL.
-- **New scans:** the tool does not start scans or upload anything, it only queries existing data. Unknown files therefore stay "No finding".
+- **Everything else:** the value is sent to the services and is probably logged there. URLs from emails often contain tokens or addresses; the tool warns about typical parameters but still sends the URL if you select it for checking.
+- **New scans:** automatic lookups query existing data without starting scans or uploading files to providers. Unknown files therefore stay "No finding".
 
 ## Assessment
+
+<details>
+<summary>Verdict thresholds and handling of internal values</summary>
 
 | Level | Rule |
 |---|---|
@@ -283,6 +308,8 @@ The abuse.ch services together count as one vote. A domain registered less than 
 | All lists failed or the check was cancelled | "Not checked" with the note on internal values |
 | Some lists failed | assessment of the lists that answered, with the note "Incomplete: x of y sources answered" |
 | Check still running | "Running" |
+
+</details>
 
 ## Known limitations
 
