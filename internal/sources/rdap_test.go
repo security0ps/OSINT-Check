@@ -72,7 +72,6 @@ func TestRDAPDomainAge(t *testing.T) {
 		{"neu-phish.com", Suspicious, "Neu registriert am"},
 		{"login.neu-phish.com", Suspicious, "(5 Tage alt)"},
 		{"https://login.alt-firma.com/x?y=1", Info, "Registriert am 2005-03-01"},
-		{"falsch.com", NotFound, "nicht gefunden"},
 		{"ohne-datum.com", Info, "nicht veröffentlicht"},
 		{"www.shop.co.uk", Suspicious, "Neu registriert"},
 		{"www.fehlt.co.uk", NotFound, "nicht gefunden"},
@@ -83,6 +82,21 @@ func TestRDAPDomainAge(t *testing.T) {
 		f, err := s.Check(context.Background(), c, "", ind(t, tc.in))
 		if err != nil || f.Verdict != tc.verdict || !strings.Contains(f.Summary, tc.summary) {
 			t.Fatalf("%s: %+v %v", tc.in, f, err)
+		}
+	}
+}
+
+// 1.7.0: Eine Antwort zu einer anderen Domain ist ein Fehler der Quelle,
+// kein "nicht gefunden".
+func TestRDAPOtherDomainIsError(t *testing.T) {
+	c, _ := rdapServer(t, map[string]string{
+		"falsch.com": rdapBody("anders.com", time.Now()),
+		"leer.com":   `{}`,
+	}, 200)
+	s := newRDAP()
+	for _, d := range []string{"falsch.com", "leer.com"} {
+		if f, err := s.Check(context.Background(), c, "", ind(t, d)); err == nil {
+			t.Errorf("%s ohne Fehler: %+v", d, f)
 		}
 	}
 }

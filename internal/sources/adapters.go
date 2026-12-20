@@ -220,6 +220,19 @@ func checkAbuseIPDB(ctx context.Context, c *Client, key string, in ioc.Indicator
 // fehlen. Sie ergibt einen Fehler der Quelle statt einer Einstufung.
 var errIncomplete = errors.New("Antwort des Dienstes ist unvollständig")
 
+// errOtherIndicator: Die Antwort gehört zu einem anderen Wert als angefragt.
+var errOtherIndicator = errors.New("Antwort des Dienstes gehört zu einem anderen Wert")
+
+// sameHash meldet, ob einer der Hashes der Antwort der angefragte ist.
+func sameHash(want string, got ...string) bool {
+	for _, g := range got {
+		if g != "" && strings.EqualFold(strings.TrimSpace(g), want) {
+			return true
+		}
+	}
+	return false
+}
+
 func sameIP(a, b string) bool {
 	x, err1 := netip.ParseAddr(strings.TrimSpace(a))
 	y, err2 := netip.ParseAddr(strings.TrimSpace(b))
@@ -267,7 +280,7 @@ func checkURLScan(ctx context.Context, c *Client, key string, in ioc.Indicator) 
 	}
 	var r struct {
 		Total   int `json:"total"`
-		Results []struct {
+		Results *[]struct {
 			ID   string `json:"_id"`
 			Task struct {
 				Time string `json:"time"`
@@ -288,17 +301,22 @@ func checkURLScan(ctx context.Context, c *Client, key string, in ioc.Indicator) 
 	if err := decode(data, &r); err != nil {
 		return Finding{}, err
 	}
-	if len(r.Results) == 0 {
+	// Ohne "results" ist die Antwort unbrauchbar, kein "nichts gefunden".
+	if r.Results == nil {
+		return Finding{}, errIncomplete
+	}
+	results := *r.Results
+	if len(results) == 0 {
 		return Finding{Verdict: NotFound, Summary: "Keine vorhandenen Scans gefunden"}, nil
 	}
 	mal := 0
-	for _, x := range r.Results {
+	for _, x := range results {
 		if x.Verdicts != nil && x.Verdicts.Overall.Malicious {
 			mal++
 		}
 	}
-	n := len(r.Results)
-	f := Finding{Link: "https://urlscan.io/result/" + url.PathEscape(r.Results[0].ID) + "/"}
+	n := len(results)
+	f := Finding{Link: "https://urlscan.io/result/" + url.PathEscape(results[0].ID) + "/"}
 	switch {
 	case mal*3 >= n: // mindestens ein Drittel der letzten Scans
 		f.Verdict = Malicious
@@ -311,7 +329,7 @@ func checkURLScan(ctx context.Context, c *Client, key string, in ioc.Indicator) 
 	if mal == 0 {
 		f.Summary = fmt.Sprintf("%d Scans gefunden, keiner der letzten %d als bösartig markiert", max(r.Total, n), n)
 	}
-	first := r.Results[0]
+	first := results[0]
 	f.Details = addKV(f.Details, "Letzter Scan", first.Task.Time)
 	f.Details = addKV(f.Details, "Domain", first.Page.Domain)
 	f.Details = addKV(f.Details, "Hoster", first.Page.ASN)
@@ -392,6 +410,9 @@ func checkURLhaus(ctx context.Context, c *Client, key string, in ioc.Indicator) 
 	default:
 		return Finding{}, fmt.Errorf("URLhaus meldet: %s", r.Status)
 	}
+	if r.Reference == "" {
+		return Finding{}, errIncomplete
+	}
 	f := Finding{Link: r.Reference, Tags: capList(r.Tags, 8)}
 	switch {
 	case in.Type == ioc.URL:
@@ -452,6 +473,8 @@ func malwareBazaar() *Source {
 
 type bazaarSample struct {
 	SHA256    string   `json:"sha256_hash"`
+	SHA1      string   `json:"sha1_hash"`
+	MD5       string   `json:"md5_hash"`
 	Signature string   `json:"signature"`
 	FileName  string   `json:"file_name"`
 	FileType  string   `json:"file_type"`
@@ -488,6 +511,9 @@ func checkBazaar(ctx context.Context, c *Client, key string, in ioc.Indicator) (
 		sample = list[0]
 	} else if err := decode(data, &sample); err != nil || sample.SHA256 == "" {
 		return Finding{}, errors.New("Antwort des Dienstes hat ein unerwartetes Format")
+	}
+	if !sameHash(in.Value, sample.SHA256, sample.SHA1, sample.MD5) {
+		return Finding{}, errOtherIndicator
 	}
 	f := Finding{Verdict: Malicious, Summary: "Malware-Sample bekannt", Tags: capList(sample.Tags, 8),
 		Link: "https://bazaar.abuse.ch/sample/" + sample.SHA256 + "/"}
@@ -637,7 +663,7 @@ func checkOTX(ctx context.Context, c *Client, key string, in ioc.Indicator) (Fin
 		return Finding{}, err
 	}
 	var r struct {
-		Pulses struct {
+		Pulses *struct {
 			Count  int `json:"count"`
 			Pulses []struct {
 				Name     string   `json:"name"`
@@ -654,6 +680,9 @@ func checkOTX(ctx context.Context, c *Client, key string, in ioc.Indicator) (Fin
 	}
 	if err := decode(data, &r); err != nil {
 		return Finding{}, err
+	}
+	if r.Pulses == nil {
+		return Finding{}, errIncomplete
 	}
 	var tags, families []string
 	for _, p := range r.Pulses.Pulses {
@@ -710,6 +739,9 @@ func checkCIRCL(ctx context.Context, c *Client, _ string, in ioc.Indicator) (Fin
 		return Finding{}, err
 	}
 	var r struct {
+		SHA256   string   `json:"SHA-256"`
+		SHA1     string   `json:"SHA-1"`
+		MD5      string   `json:"MD5"`
 		FileName string   `json:"FileName"`
 		Size     any      `json:"FileSize"`
 		Trust    *int     `json:"hashlookup:trust"`
@@ -718,6 +750,14 @@ func checkCIRCL(ctx context.Context, c *Client, _ string, in ioc.Indicator) (Fin
 	}
 	if err := decode(data, &r); err != nil {
 		return Finding{}, err
+	}
+	// hashlookup:trust steht laut CIRCL in jeder Antwort; ohne es oder ohne
+	// den angefragten Hash ist die Antwort unbrauchbar.
+	if r.Trust == nil {
+		return Finding{}, errIncomplete
+	}
+	if !sameHash(in.Value, r.SHA256, r.SHA1, r.MD5) {
+		return Finding{}, errOtherIndicator
 	}
 	f := Finding{Verdict: Info, Summary: "Datei ist in Referenzdaten bekannter Software erfasst"}
 	if r.KnownMal != nil && r.KnownMal != "" {
@@ -777,6 +817,9 @@ func (l *feodoList) load(ctx context.Context, c *Client) (map[string]feodoEntry,
 	var list []feodoEntry
 	if err == nil {
 		err = decode(data, &list)
+	}
+	if err == nil && list == nil { // "null" ist keine Liste
+		err = errIncomplete
 	}
 	if err != nil {
 		return nil, fmt.Errorf("Feodo-Liste konnte nicht aktualisiert werden: %w", err)

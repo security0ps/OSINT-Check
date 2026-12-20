@@ -150,8 +150,13 @@ func (d *rdapDirectory) check(ctx context.Context, c *Client, in ioc.Indicator) 
 	if err := decode(data, &r); err != nil {
 		return Finding{}, err
 	}
+	// RFC 9083: Domain-Objekte nennen ihren Namen in ldhName. Fehlt er oder
+	// gehört die Antwort zu einer anderen Domain, ist sie unbrauchbar.
+	if r.LDHName == "" {
+		return Finding{}, errIncomplete
+	}
 	if !strings.EqualFold(strings.TrimSuffix(r.LDHName, "."), name) {
-		return Finding{Verdict: NotFound, Summary: "Domain bei der Registry nicht gefunden"}, nil
+		return Finding{}, errOtherIndicator
 	}
 	return rdapFinding(name, r, time.Now()), nil
 }

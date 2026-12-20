@@ -114,6 +114,7 @@ const language = (() => {
     "Steht auf der lokalen Ausnahmeliste": "Listed on the local allowlist",
     "Interner Wert, nur mit lokalen Listen geprüft": "Internal indicator, checked against local lists only",
     "Antwort des Dienstes ist unvollständig": "The service returned an incomplete response",
+    "Antwort des Dienstes gehört zu einem anderen Wert": "The service response belongs to a different value",
     "Antwort des Dienstes gehört zu einer anderen IP": "The service response belongs to a different IP",
     "Mail ist größer als 25 MB": "The email is larger than 25 MB",
     "Datei ist keine lesbare E-Mail im .eml-Format": "The file is not a readable email in .eml format",

@@ -159,7 +159,7 @@ func TestURLhaus(t *testing.T) {
 	if f.Verdict != NotFound || got.Path != "/payload/" || !strings.Contains(got.Body, "sha256_hash=") {
 		t.Errorf("%+v %+v", f, got)
 	}
-	c, _ = fake(t, "https://urlhaus-api.abuse.ch/v1", 200, `{"query_status":"ok","urls":[{"url_status":"offline"},{"url_status":"offline"}]}`)
+	c, _ = fake(t, "https://urlhaus-api.abuse.ch/v1", 200, `{"query_status":"ok","urlhaus_reference":"https://urlhaus.abuse.ch/host/evil.com/","urls":[{"url_status":"offline"},{"url_status":"offline"}]}`)
 	f, _ = checkURLhaus(context.Background(), c, "K", ind(t, "evil.com"))
 	if f.Verdict != Suspicious {
 		t.Errorf("Host nur offline: %+v", f)
@@ -236,7 +236,7 @@ func TestOTXValidationIsClean(t *testing.T) {
 }
 
 func TestCIRCL(t *testing.T) {
-	c, got := fake(t, "https://hashlookup.circl.lu", 200, `{"FileName":"cmd.exe","hashlookup:trust":75,"source":["NSRL"]}`)
+	c, got := fake(t, "https://hashlookup.circl.lu", 200, `{"SHA-256":"`+strings.ToUpper(sha)+`","FileName":"cmd.exe","hashlookup:trust":75,"source":["NSRL"]}`)
 	f, err := checkCIRCL(context.Background(), c, "", ind(t, sha))
 	if err != nil || f.Verdict != Clean {
 		t.Fatalf("%+v %v", f, err)
@@ -244,7 +244,7 @@ func TestCIRCL(t *testing.T) {
 	if got.Path != "/lookup/sha256/"+sha {
 		t.Error(got.Path)
 	}
-	c, _ = fake(t, "https://hashlookup.circl.lu", 200, `{"KnownMalicious":"misp"}`)
+	c, _ = fake(t, "https://hashlookup.circl.lu", 200, `{"SHA-256":"`+sha+`","KnownMalicious":"misp","hashlookup:trust":0}`)
 	f, _ = checkCIRCL(context.Background(), c, "", ind(t, sha))
 	if f.Verdict != Malicious {
 		t.Fatalf("%+v", f)
