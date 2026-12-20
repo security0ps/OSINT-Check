@@ -6,7 +6,8 @@ The [OSINT-Check Community License](LICENSE) applies to original project materia
 
 | Component | Origin and use | License and notices |
 |---|---|---|
-| Go networking packages | [golang.org/x/net v0.63.0](https://pkg.go.dev/golang.org/x/net@v0.63.0) provides HTML parsing and public suffix lookup. See the [vendored package list](vendor/modules.txt). | [BSD 3-Clause](vendor/golang.org/x/net/LICENSE) and [patent grant](vendor/golang.org/x/net/PATENTS) |
+| Go networking packages | [golang.org/x/net v0.63.0](https://pkg.go.dev/golang.org/x/net@v0.63.0) provides HTML parsing, IDNA processing and public suffix lookup. See the [vendored package list](vendor/modules.txt). | [BSD 3-Clause](vendor/golang.org/x/net/LICENSE) and [patent grant](vendor/golang.org/x/net/PATENTS) |
+| Go text packages | [golang.org/x/text v0.44.0](https://pkg.go.dev/golang.org/x/text@v0.44.0) provides Unicode normalization, bidirectional text handling and transformations for IDNA. | [BSD 3-Clause](vendor/golang.org/x/text/LICENSE) and [patent grant](vendor/golang.org/x/text/PATENTS) |
 | go-msgauth | [Upstream v0.7.1](https://github.com/emersion/go-msgauth/tree/07d6c45de657b6611d9c77c07192987a2b4c008d) provides DKIM and DMARC code. The [local copy](internal/thirdparty/msgauth/README.md) includes modifications. | [MIT](internal/thirdparty/msgauth/LICENSE) |
 
 ## Public Suffix List
@@ -23,7 +24,7 @@ Access to data, API quotas and redistribution of results are governed by each pr
 
 ## Included license texts
 
-### golang.org/x/net
+### golang.org/x/net and golang.org/x/text
 
 ```text
 Copyright 2009 The Go Authors.
