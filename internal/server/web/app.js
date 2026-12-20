@@ -1524,6 +1524,201 @@
     return out;
   }
 
+  // --- Druckansicht / PDF ------------------------------------------------
+  // Der Bericht wird nur mit textContent gebaut, lädt nichts von außen, enthält
+  // keine Links und wird nach dem Drucken wieder entfernt. Werte sind
+  // entschärft; Query-Werte und E-Mail-Adressen sind gekürzt. Hashes, IPs,
+  // Domains und Pfade bleiben vollständig.
+
+  // defangText entschärft Adressen in freiem Text (Antworten der Dienste).
+  const defangText = (v) => String(v ?? '')
+    .replace(/\bhttp(s?):\/\//gi, 'hxxp$1://').replace(/\bftp:\/\//gi, 'fxp://').replace(/\bwww\./gi, 'www[.]');
+
+  // maskQuery ersetzt Werte in Query und Fragment von (entschärften) URLs.
+  const maskQuery = (v) => v.replace(/((?:hxxps?|https?|fxp|ftp):\/\/[^\s?#]*)(\?[^\s#]*)?(#\S*)?/gi, (m, base, q, frag) =>
+    base + (q ? '?' + q.slice(1).split('&').map((part) => {
+      const i = part.indexOf('=');
+      return i > 0 ? part.slice(0, i) + '=…' : '…';
+    }).join('&') : '') + (frag ? '#…' : ''));
+
+  // maskEmail kürzt den lokalen Teil von E-Mail-Adressen auf ein Zeichen.
+  const maskEmail = (v) => v.replace(/([^\s<>"'(),;:[\]@]+)(?:@|\[@\])((?:[\p{L}\p{N}-]+(?:\.|\[\.\]))+[\p{L}\p{N}-]+)/gu,
+    (m, local, domain) => local.slice(0, 1) + '…[@]' + domain);
+
+  const safe = (v) => maskEmail(maskQuery(defangText(mdClean(v))));
+  const utc = (d) => (d ? new Date(d) : new Date()).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+
+  function printLabel(level, text) {
+    const n = el('span', 'p-label', text);
+    n.dataset.level = level;
+    return n;
+  }
+
+  function printReport() {
+    if (!job && !mail) return;
+    $('printReport')?.remove();
+    const st = caseStatus();
+    const items = job ? job.items : [];
+    const root = el('div', 'print-report');
+    root.id = 'printReport';
+    const add = (parent, tag, cls, text) => { const n = el(tag, cls, text); parent.append(n); return n; };
+    const kv = (parent, k, v) => {
+      const row = add(parent, 'div', 'p-kv');
+      add(row, 'span', 'p-k', k);
+      add(row, 'span', 'p-v', v);
+      return row;
+    };
+
+    // Kopf
+    const head = add(root, 'header', 'p-head');
+    const logo = add(head, 'img', 'p-logo');
+    logo.src = 'logo.svg';
+    logo.alt = '';
+    const title = add(head, 'div', 'p-title');
+    add(title, 'div', 'p-brand', 'OSINT-Check');
+    add(title, 'h1', '', 'Threat Intelligence Report');
+    const highest = LEVEL_ORDER.find((l) => items.some((it) => it.assessment.level === l));
+    const facts = add(root, 'div', 'p-facts');
+    kv(facts, t('Erstellt', 'Created'), utc());
+    if (st.version) kv(facts, 'Version', 'OSINT-Check ' + st.version);
+    kv(facts, t('Fallstand', 'Case state'), label(CASE_STATES, st.state));
+    if (highest) {
+      const row = kv(facts, t('Höchste Einstufung', 'Highest assessment'), '');
+      row.lastChild.append(printLabel(highest, label(LEVELS, highest)));
+    }
+
+    // Zusammenfassung
+    add(root, 'h2', '', t('Zusammenfassung', 'Executive summary'));
+    const sum = add(root, 'div', 'p-summary');
+    const count = (k, n) => { const c = add(sum, 'div', 'p-count'); add(c, 'span', 'p-n', String(n)); add(c, 'span', '', k); };
+    count(t('Werte geprüft', 'Indicators checked'), st.checked);
+    LEVEL_ORDER.forEach((l) => {
+      const n = items.filter((it) => it.assessment.level === l).length;
+      if (n) count(label(LEVELS, l), n);
+    });
+    if (st.open_lookups) count(t('mit offenen Abfragen', 'with open lookups'), st.open_lookups);
+    if (st.values_with_errors) count(t('mit Fehlern oder Limit', 'with errors or rate limits'), st.values_with_errors);
+    if (st.deferred.length) count(t('nicht geprüft (über dem Limit)', 'not checked (above the limit)'), st.deferred.length);
+    if (st.unknown.length) count(t('nicht erkannt', 'not recognized'), st.unknown.length);
+    if (st.truncated) count(t('über der Höchstzahl', 'above the maximum'), st.truncated);
+    if (['incomplete', 'cancelled', 'running'].includes(st.state)) add(root, 'p', 'p-note', t('Der Fall ist nicht vollständig geprüft. Fehlende Ergebnisse sind kein Hinweis auf Sicherheit.', 'The case was not fully checked. Missing results do not indicate safety.'));
+
+    // Mailanalyse, nur wenn eine Mail analysiert wurde. Kein Mailtext.
+    if (mail) printMail(root, add, kv);
+
+    // Einzelergebnisse
+    add(root, 'h2', '', t('Einzelergebnisse', 'Detailed findings'));
+    if (!items.length) add(root, 'p', 'p-note', t('Es wurden keine Werte geprüft.', 'No indicators were checked.'));
+    items.forEach((it, i) => {
+      const a = it.assessment;
+      const box = add(root, 'section', 'p-finding');
+      const top = add(box, 'div', 'p-finding-head');
+      add(top, 'span', 'p-num', `${i + 1}.`);
+      top.append(printLabel(a.level, label(LEVELS, a.level) + (a.confidence ? ` · ${message(a.confidence)}` : '')));
+      add(box, 'div', 'p-value', safe(it.indicator.defanged));
+      const facts2 = add(box, 'div', 'p-facts');
+      kv(facts2, t('Typ', 'Type'), TYPES[it.indicator.type] || it.indicator.type);
+      const origin = fileLabel(it) || originText(mailOrigins.get(it.indicator.value));
+      if (origin) kv(facts2, t('Herkunft', 'Origin'), safe(origin));
+      kv(facts2, t('Auswahl', 'Selection'), label(SELECTIONS, selectionOf(it.indicator.value)));
+      kv(facts2, t('Empfehlung', 'Recommendation'), message(a.action, a.action_code));
+      kv(facts2, t('Quellen', 'Sources'), `${a.answered} ${t('von', 'of')} ${a.total} ${t('geantwortet', 'responded')}, ${a.groups || 0} ${t('unabhängige Gruppen mit Befund', 'independent groups with findings')}${a.conflicts ? `, ${a.conflicts} ${t('widersprechend', 'conflicting')}` : ''}`);
+      if (a.reasons.length) {
+        const ul = add(box, 'ul', 'p-reasons');
+        a.reasons.forEach((r) => add(ul, 'li', '', safe(reasonText(r, it))));
+      }
+      if (it.results.length) {
+        const table = add(box, 'table', 'p-table');
+        const hr = add(add(table, 'thead'), 'tr');
+        [t('Quelle', 'Source'), t('Ergebnis', 'Result'), t('Details', 'Details'), t('Stand', 'As of')].forEach((h) => add(hr, 'th', '', h));
+        const body = add(table, 'tbody');
+        it.results.forEach((r) => {
+          const tr = add(body, 'tr');
+          add(tr, 'td', '', sourceName(r.name));
+          const res = add(tr, 'td');
+          if (r.status === 'ok' && r.verdict) res.append(printLabel(r.verdict, label(VERDICTS, r.verdict)));
+          else res.append(printLabel(r.status === 'ok' ? 'info' : 'failed', label(STATES, r.status) || 'OK'));
+          add(tr, 'td', 'p-wrap', safe(message(r.summary || r.error)));
+          add(tr, 'td', '', r.checked_at ? utc(r.checked_at) + (r.cached ? t(' (Zwischenspeicher)', ' (cached)') : '') : '–');
+        });
+      }
+    });
+    if (st.deferred.length || st.unknown.length) {
+      add(root, 'h2', '', t('Nicht geprüfte Werte', 'Unchecked values'));
+      const ul = add(root, 'ul', 'p-reasons');
+      mailDeferred.forEach((v) => add(ul, 'li', 'p-wrap', `${safe(v.defanged)} · ${safe(originText(v.origin))} · ${t('über dem Limit', 'above the limit')}`));
+      st.unknown.forEach((v) => add(ul, 'li', 'p-wrap', `${safe(v)} · ${t('nicht erkannt', 'not recognized')}`));
+    }
+
+    // Hinweis
+    add(root, 'h2', '', t('Hinweis', 'Disclaimer'));
+    add(root, 'p', 'p-note', t(
+      'Automatisch erstellt aus den Antworten öffentlicher Threat-Intelligence-Quellen zum genannten Zeitpunkt. Kein Befund bedeutet nicht, dass ein Wert sicher ist. Einstufungen vor Maßnahmen manuell prüfen. Alle Werte sind entschärft; Query-Werte und E-Mail-Adressen sind gekürzt.',
+      'Generated automatically from the answers of public threat intelligence sources at the time shown. No finding does not mean that a value is safe. Review assessments manually before taking action. All values are defanged; query values and email addresses are shortened.'));
+
+    document.body.append(root);
+    document.body.classList.add('printing');
+    const oldTitle = document.title;
+    document.title = 'osint-check-report-' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+    const cleanup = () => {
+      document.body.classList.remove('printing');
+      root.remove();
+      document.title = oldTitle;
+    };
+    window.addEventListener('afterprint', cleanup, { once: true });
+    // Erst drucken, wenn das Logo da ist; ein fehlendes Logo hält nichts auf.
+    (logo.decode ? logo.decode() : Promise.resolve()).catch(() => {}).then(() => window.print());
+  }
+
+  function printMail(root, add, kv) {
+    const m = mail;
+    add(root, 'h2', '', t('Mailanalyse', 'Email analysis'));
+    const facts = add(root, 'div', 'p-facts');
+    kv(facts, t('Betreff', 'Subject'), safe(m.subject) || '–');
+    kv(facts, t('Von', 'From'), safe(m.from) || '–');
+    if (m.reply_to.length) kv(facts, t('Antwort an', 'Reply-To'), safe(m.reply_to.join(', ')));
+    if (m.return_path) kv(facts, 'Return-Path', safe(m.return_path));
+    if (m.date) kv(facts, t('Datum', 'Date'), safe(m.date));
+    if (m.sender_ip) kv(facts, t('Einliefernder Server', 'Delivering server'), `${m.sender_ip} (${safe(m.sender_ip_source)})`);
+
+    add(root, 'h3', '', t('Laut empfangendem Mailserver (übernommen)', 'According to the receiving mail server (taken over)'));
+    const auth = add(root, 'div', 'p-facts');
+    if (m.auth.found) {
+      kv(auth, 'SPF / DKIM / DMARC', [m.auth.spf, m.auth.dkim, m.auth.dmarc].map(authLabel).join(' / ') + (m.auth.compauth ? ` · compauth: ${m.auth.compauth}` : ''));
+      add(root, 'p', 'p-note', safe(authNote(m.auth)));
+    } else {
+      kv(auth, 'SPF / DKIM / DMARC', t('keine Angaben in der Mail', 'not present in the email'));
+    }
+    if (m.verify) {
+      add(root, 'h3', '', t('Eigene Prüfung von OSINT-Check (DKIM/DMARC)', 'Own check by OSINT-Check (DKIM/DMARC)'));
+      const v = verifySummary(m.verify);
+      const p = add(root, 'p', 'p-verify');
+      const vl = { ok: ['Bestätigt', 'Confirmed', 'clean'], bad: ['Nicht bestätigt', 'Not confirmed', 'malicious'], warn: ['Nicht bestätigt', 'Not confirmed', 'suspicious'] }[v.level] || ['Keine Aussage', 'No result', 'info'];
+      p.append(printLabel(vl[2], t(vl[0], vl[1])));
+      add(p, 'span', '', ' ' + safe(v.text));
+      const ul = add(root, 'ul', 'p-reasons');
+      m.verify.dkim.forEach((x) => add(ul, 'li', '', `DKIM ${safe(x.domain)}: ${label(SIG_RESULTS, x.result)}${x.body_changed ? t(', Kopfzeilen gültig, Text verändert', ', headers valid, body changed') : ''}${x.result === 'pass' ? (x.aligned ? t(', passt zum Absender', ', matches the sender') : t(', passt nicht zum Absender', ', does not match the sender')) : ''}`));
+      if (m.verify.policy) add(ul, 'li', '', `DMARC ${safe(m.verify.policy_domain)}: p=${m.verify.policy}`);
+      if (m.verify.policy_error) add(ul, 'li', '', `DMARC: ${message(m.verify.policy_error)}`);
+    }
+    if (m.warnings.length || (m.notes && m.notes.length)) {
+      add(root, 'h3', '', t('Hinweise', 'Warnings'));
+      const ul = add(root, 'ul', 'p-reasons');
+      m.warnings.forEach((w) => add(ul, 'li', 'p-wrap', (w.level === 'warn' ? '⚠ ' : '') + safe(message(w.text)) + (w.detail ? ` ${safe(w.detail)}` : '')));
+      (m.notes || []).forEach((n) => add(ul, 'li', 'p-wrap', safe(message(n))));
+    }
+    if (m.attachments.length) {
+      add(root, 'h3', '', t('Anhänge', 'Attachments'));
+      const ul = add(root, 'ul', 'p-reasons');
+      m.attachments.forEach((a) => add(ul, 'li', 'p-wrap', `${safe(a.name)} · ${formatSize(a.size)} · SHA-256 ${a.sha256}${a.risky ? ` · ⚠ ${(a.reasons || []).map(message).join('; ')}` : ''}`));
+    }
+    if (m.links.length) {
+      add(root, 'h3', '', t('Links', 'Links'));
+      const ul = add(root, 'ul', 'p-reasons');
+      m.links.forEach((l) => add(ul, 'li', 'p-wrap', safe(l.defanged) + (l.mismatch ? ` · ⚠ ${t('Linktext täuscht', 'deceptive link text')}: ${safe(l.text)}` : '') + (l.share ? ` · ${t('Freigabelink', 'share link')}` : '')));
+    }
+  }
+
   // Der Export liest Job, Mail und Dateinamen in einem Zug. Alle drei werden
   // nur gemeinsam in resetResults/resetCase gewechselt, gehören also immer
   // zum selben Fall. Dateinamen nur für Hashes dieses Falls.
@@ -1589,13 +1784,15 @@
     await refreshMeta();
     // Alte Rückmeldungen gehören zum letzten Öffnen des Fensters.
     for (const k of Object.keys(keyFeedback)) delete keyFeedback[k];
+    for (const k of Object.keys(testFeedback)) delete testFeedback[k];
     listFeedback = null;
     renderSources();
     $('sourcesDialog').showModal();
   });
   $('exportBar').addEventListener('click', (e) => {
     const f = e.target.closest('[data-export]')?.dataset.export;
-    if (f) download(f);
+    if (f === 'print') printReport();
+    else if (f) download(f);
   });
   $('logoutBtn').addEventListener('click', async () => {
     await api('logout', 'POST').catch(() => {});

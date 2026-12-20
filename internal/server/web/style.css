@@ -191,3 +191,43 @@ dialog::backdrop { background: rgba(0, 0, 0, .6); }
 .footer { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 16px; padding: 4px 20px 24px; font-size: 13px; color: var(--muted); }
 .footer a { color: var(--muted); }
 .footer a:hover { color: var(--text); }
+
+/* Druckansicht / PDF: nur sichtbar beim Drucken über „Drucken / PDF“. */
+.print-report { display: none; }
+@page { size: A4; margin: 16mm 15mm 18mm; @bottom-right { content: counter(page) " / " counter(pages); font: 9pt system-ui, sans-serif; color: #555; } }
+@media print {
+  body.printing { background: #fff !important; color: #111 !important; margin: 0; }
+  body.printing > :not(.print-report) { display: none !important; }
+  body.printing .print-report { display: block; }
+  .print-report { font: 10pt/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #111; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .print-report h1 { font-size: 18pt; margin: 0; color: #111; }
+  .print-report h2 { font-size: 13pt; margin: 18pt 0 6pt; padding-bottom: 3pt; border-bottom: 2px solid #1f5fbf; color: #1f5fbf; break-after: avoid; }
+  .print-report h3 { font-size: 11pt; margin: 10pt 0 4pt; break-after: avoid; }
+  .p-head { display: flex; align-items: center; gap: 10pt; padding-bottom: 8pt; border-bottom: 3px solid #1f5fbf; }
+  .p-logo { width: 36pt; height: 36pt; }
+  .p-brand { font-weight: 700; color: #1f5fbf; letter-spacing: .02em; }
+  .p-facts { display: grid; grid-template-columns: max-content 1fr; gap: 2pt 12pt; margin: 6pt 0; }
+  .p-kv { display: contents; }
+  .p-k { color: #444; font-weight: 600; }
+  .p-v, .p-wrap, .p-value, .p-reasons li { overflow-wrap: anywhere; word-break: break-word; }
+  .p-summary { display: flex; flex-wrap: wrap; gap: 6pt; }
+  .p-count { border: 1px solid #bbb; border-radius: 4pt; padding: 4pt 8pt; min-width: 70pt; }
+  .p-n { display: block; font-size: 14pt; font-weight: 700; }
+  .p-note { color: #333; font-size: 9pt; }
+  .p-finding { border: 1px solid #ccc; border-radius: 4pt; padding: 6pt 8pt; margin: 8pt 0; break-inside: auto; }
+  .p-finding-head { display: flex; gap: 6pt; align-items: center; break-after: avoid; }
+  .p-num { font-weight: 700; }
+  .p-value { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: 9.5pt; margin: 4pt 0; break-after: avoid; }
+  .p-reasons { margin: 4pt 0; padding-left: 14pt; }
+  .p-table { width: 100%; border-collapse: collapse; font-size: 8.5pt; margin-top: 4pt; table-layout: fixed; }
+  .p-table th, .p-table td { border: 1px solid #ccc; padding: 2pt 4pt; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+  .p-table th { background: #eef3fb; }
+  .p-table th:nth-child(1) { width: 22%; } .p-table th:nth-child(2) { width: 18%; } .p-table th:nth-child(4) { width: 22%; }
+  .p-table tr { break-inside: avoid; }
+  /* Farbige Etiketten tragen immer Text und einen Rahmen, damit sie auch schwarzweiß lesbar sind. */
+  .p-label { display: inline-block; border: 1.5px solid #666; border-radius: 3pt; padding: 0 5pt; font-weight: 700; font-size: 9pt; background: #f2f2f2; color: #333; }
+  .p-label[data-level=malicious] { border-color: #b3261e; background: #fde7e5; color: #8c1d17; }
+  .p-label[data-level=suspicious], .p-label[data-level=weak], .p-label[data-level=failed] { border-color: #a15c00; background: #fff1d6; color: #6e3f00; border-style: dashed; }
+  .p-label[data-level=clean], .p-label[data-level=no_finding] { border-color: #1e7a3a; background: #e3f4e8; color: #155a2a; border-style: dotted; }
+  .p-verify { margin: 4pt 0; }
+}

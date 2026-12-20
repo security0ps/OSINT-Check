@@ -328,3 +328,13 @@ func TestAssessInternalLocalLists(t *testing.T) {
 		}
 	})
 }
+
+func TestAssessGroupsAndConflicts(t *testing.T) {
+	a := level(res("abuse.ch", sources.Malicious), res("abuse.ch", sources.Suspicious), res("b", sources.Weak), res("c", sources.Clean), res("d", sources.NotFound))
+	if a.Groups != 2 || a.Conflicts != 1 {
+		t.Fatalf("Gruppen %d, Widersprüche %d", a.Groups, a.Conflicts)
+	}
+	if b := level(res("a", sources.NotFound), res("b", sources.Clean)); b.Groups != 0 || b.Conflicts != 0 {
+		t.Fatalf("%+v", b)
+	}
+}

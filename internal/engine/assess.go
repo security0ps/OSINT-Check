@@ -30,6 +30,10 @@ type Assessment struct {
 	Answered   int      `json:"answered"` // Quellen mit Antwort
 	Total      int      `json:"total"`    // abfragbare Quellen
 	Hits       int      `json:"hits"`
+	// Groups zählt unabhängige Quellengruppen mit belastendem Befund,
+	// Conflicts die Gruppen, die den Wert als unauffällig einstufen.
+	Groups    int `json:"groups"`
+	Conflicts int `json:"conflicts"`
 }
 
 // Assess bewertet einen Indikator. Quellen derselben Gruppe (etwa die Dienste
@@ -112,6 +116,7 @@ func assessResults(it Item, final bool) Assessment {
 		delete(weak, group)
 	}
 
+	a.Groups = len(mal) + len(susp) + len(weak)
 	switch {
 	case len(mal) >= 2:
 		a.Level, a.Confidence = LevelMalicious, "hoch"
@@ -151,6 +156,7 @@ func assessResults(it Item, final bool) Assessment {
 		}
 	}
 	if (a.Level == LevelMalicious || a.Level == LevelSuspicious) && len(clean) > 0 {
+		a.Conflicts = len(clean)
 		a.Reasons = append(a.Reasons, fmt.Sprintf("Widerspruch: %d Quelle(n) stufen den Wert als unauffällig ein", len(clean)))
 		if a.Confidence == "hoch" {
 			a.Confidence = "mittel"
