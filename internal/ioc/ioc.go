@@ -220,17 +220,17 @@ func Classify(raw string, opt Options) (Indicator, bool) {
 		return urlIndicator(s, opt)
 	}
 	if m := reEmail.FindStringSubmatch(s); m != nil {
-		host, ok := normHost(m[1])
+		host, alt, ok := normHostAlt(m[1])
 		if !ok {
 			return Indicator{}, false
 		}
-		return domainIndicator(host, opt, []string{"Domain aus E-Mail-Adresse, die Adresse selbst wird nicht übertragen"}), true
+		return domainIndicator(host, alt, opt, []string{"Domain aus E-Mail-Adresse, die Adresse selbst wird nicht übertragen"}), true
 	}
 	if strings.ContainsAny(s, "/?") {
 		return urlIndicator("http://"+s, opt)
 	}
-	if host, ok := normHost(s); ok {
-		return domainIndicator(host, opt, nil), true
+	if host, alt, ok := normHostAlt(s); ok {
+		return domainIndicator(host, alt, opt, nil), true
 	}
 	return Indicator{}, false
 }
@@ -250,8 +250,13 @@ func ipIndicator(addr netip.Addr, opt Options, notes []string) Indicator {
 	return Indicator{Type: t, Value: v, Defanged: Defang(t, v), Internal: isInternalAddr(addr, opt), Notes: notes}
 }
 
-func domainIndicator(host string, opt Options, notes []string) Indicator {
-	return Indicator{Type: Domain, Value: host, Host: host, Defanged: Defang(Domain, host), Internal: isInternalDomain(host, opt), Notes: notes}
+func domainIndicator(host, alt string, opt Options, notes []string) Indicator {
+	return Indicator{Type: Domain, Value: host, Host: host, Defanged: Defang(Domain, host), Internal: isInternalHost(host, alt, opt), Notes: notes}
+}
+
+// isInternalHost prüft beide Lesarten eines Hostnamens (siehe idna.go).
+func isInternalHost(host, alt string, opt Options) bool {
+	return isInternalDomain(host, opt) || (alt != "" && isInternalDomain(alt, opt))
 }
 
 func urlIndicator(s string, opt Options) (Indicator, bool) {
@@ -277,12 +282,12 @@ func urlIndicator(s string, opt Options) (Indicator, bool) {
 		host = addr.String()
 		internal = isInternalAddr(addr, opt)
 	} else {
-		h, ok := normHost(hostname)
+		h, alt, ok := normHostAlt(hostname)
 		if !ok {
 			return Indicator{}, false
 		}
 		host = h
-		internal = isInternalDomain(h, opt)
+		internal = isInternalHost(h, alt, opt)
 	}
 	hostport := host
 	if strings.Contains(host, ":") {
@@ -353,29 +358,44 @@ func obfuscatedRune(r rune) bool {
 }
 
 func normHost(host string) (string, bool) {
-	if ObfuscatedHost(host) {
-		return "", false
-	}
+	h, _, ok := normHostAlt(host)
+	return h, ok
+}
+
+// normHostAlt normalisiert einen Hostnamen und liefert zusätzlich die
+// transitionale Lesart (alt), falls sie abweicht. Bei Zweifeln (ungültig,
+// zu lang, Dateiendung statt Domain) ist ok false: Der Wert wird dann nicht
+// erkannt und geht an keinen Dienst.
+func normHostAlt(host string) (string, string, bool) {
 	h := strings.TrimSuffix(strings.ToLower(host), ".")
 	// DNS erlaubt höchstens 253 Zeichen und 63 je Label. Vor der Punycode-
 	// Kodierung prüfen, deren Aufwand quadratisch mit der Labellänge wächst.
 	if utf8.RuneCountInString(h) > 253 {
-		return "", false
+		return "", "", false
 	}
-	for _, label := range strings.Split(h, ".") {
+	for _, label := range strings.FieldsFunc(h, isDot) {
 		if utf8.RuneCountInString(label) > 63 {
-			return "", false
+			return "", "", false
 		}
 	}
 	ascii, err := hostToASCII(h)
 	if err != nil || len(ascii) > 253 || !reDomain.MatchString(ascii) {
-		return "", false
+		return "", "", false
 	}
 	labels := strings.Split(ascii, ".")
 	if fileExtensions[labels[len(labels)-1]] {
-		return "", false
+		return "", "", false
 	}
-	return ascii, true
+	alt := altASCII(h)
+	if alt == ascii || !reDomain.MatchString(alt) {
+		alt = ""
+	}
+	return ascii, alt, true
+}
+
+// isDot erkennt die Punkte, die UTS 46 als Trennzeichen abbildet.
+func isDot(r rune) bool {
+	return r == '.' || r == '\u3002' || r == '\uff0e' || r == '\uff61'
 }
 
 func isInternalAddr(a netip.Addr, opt Options) bool {
@@ -403,29 +423,43 @@ func isInternalDomain(d string, opt Options) bool {
 	if internalTLDs[tld] && !(opt.AllowDocumentation && tld == "example") {
 		return true
 	}
-	for _, own := range opt.InternalDomains {
-		own = normalizeOwnDomain(own)
-		if own != "" && (d == own || strings.HasSuffix(d, "."+own)) {
-			return true
+	for _, entry := range opt.InternalDomains {
+		for _, own := range ownDomainForms(entry) {
+			if d == own || strings.HasSuffix(d, "."+own) {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-// normalizeOwnDomain nimmt auch *.firma.de, Umlaute und ganze URLs an. Ein
-// Eintrag, der still nicht greift, würde interne Namen an Dritte senden.
-func normalizeOwnDomain(own string) string {
-	own = strings.ToLower(strings.TrimSpace(own))
+// ownDomainForms normalisiert einen Eintrag aus internal_domains genauso wie
+// geprüfte Werte (UTS 46, beide Lesarten). Er darf auch *.firma.de, Umlaute,
+// Unicode-Punkte, einen abschließenden Punkt oder eine ganze URL enthalten;
+// ein Eintrag gilt für die Domain und alle Subdomains. Ein Eintrag, der still
+// nicht greift, würde interne Namen an Dritte senden; deshalb wird bei
+// ungültigen Einträgen wenigstens die kleingeschriebene Form verglichen.
+func ownDomainForms(own string) []string {
+	own = strings.TrimSpace(own)
 	if strings.Contains(own, "://") {
 		if u, err := url.Parse(own); err == nil {
 			own = u.Hostname()
 		}
 	}
-	own = strings.Trim(strings.TrimPrefix(own, "*."), ".")
-	if ascii, err := toASCII(own); err == nil {
-		return ascii
+	own = strings.TrimPrefix(strings.TrimPrefix(own, "*."), "*\uff0e")
+	own = strings.TrimFunc(own, isDot)
+	if own == "" {
+		return nil
 	}
-	return own
+	ascii, err := toASCII(own)
+	if err != nil || ascii == "" {
+		return []string{strings.ToLower(own)}
+	}
+	forms := []string{ascii}
+	if alt := altASCII(own); alt != "" && alt != ascii {
+		forms = append(forms, alt)
+	}
+	return forms
 }
 
 // Defang entschärft einen Wert für die sichere Anzeige.

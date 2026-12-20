@@ -133,7 +133,7 @@ const language = (() => {
     "Schlüssel nicht abrufbar (DNS)": "Key not available (DNS)",
     "Mehrere Absender-Kopfzeilen (From); angezeigt wird die erste, eine Signatur kann sich auf eine andere beziehen": "Several sender headers (From); the first one is shown, a signature may refer to another one",
     "Mehrere Adressen in der Absender-Kopfzeile (From)": "Several addresses in the sender header (From)",
-    "Link mit unsichtbaren oder verfremdeten Zeichen in der Domain (nicht an Dienste gesendet)": "Link with invisible or disguised characters in the domain (not sent to services)",
+    "Link mit unsichtbaren oder verfremdeten Zeichen in der Domain": "Link with invisible or disguised characters in the domain",
     "SPF fehlgeschlagen": "SPF failed",
     "DKIM fehlgeschlagen": "DKIM failed",
     "DMARC fehlgeschlagen": "DMARC failed",

@@ -151,13 +151,12 @@ func (p *parser) addLink(raw, text, origin string) *Link {
 		return nil
 	}
 	in, ok := ioc.Classify(raw, p.opt)
-	if !ok && ioc.ObfuscatedHost(linkHost(raw)) {
-		// Wird nicht an Dienste gesendet, ist aber selbst ein Warnzeichen.
-		if p.obfuscated++; p.obfuscated > 1 {
-			return nil
+	// Unsichtbare oder verfremdete Zeichen in der Domain sind ein Warnzeichen,
+	// auch wenn die Domain nach UTS 46 normal lesbar ist (einmal je Mail).
+	if ioc.ObfuscatedHost(linkHost(raw)) {
+		if p.obfuscated++; p.obfuscated == 1 {
+			p.warn("obfuscated_link", "warn", "Link mit unsichtbaren oder verfremdeten Zeichen in der Domain", clean(raw, 200))
 		}
-		p.warn("obfuscated_link", "warn", "Link mit unsichtbaren oder verfremdeten Zeichen in der Domain (nicht an Dienste gesendet)", clean(raw, 200))
-		return nil
 	}
 	if !ok || in.Type != ioc.URL {
 		return nil

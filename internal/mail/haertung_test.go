@@ -259,8 +259,9 @@ func TestMultipleFromWarning(t *testing.T) {
 	}
 }
 
-// Befund 1: Links mit verfremdeter Domain gehen nicht nach außen, eine
-// Warnung erscheint (einmal, auch bei vielen solchen Links).
+// Befund 1: Links mit verfremdeter Domain gehen nicht nach außen (sie
+// werden nach UTS 46 normalisiert und als intern erkannt), eine Warnung
+// erscheint (einmal, auch bei vielen solchen Links).
 func TestObfuscatedLinkWarning(t *testing.T) {
 	r := parseStr(t, "From: a@b.example\nSubject: x\nContent-Type: text/html; charset=utf-8\n\n"+
 		`<a href="https://intranet.fir`+"\u00ad"+`ma.de/login">x</a> <a href="https://intranet.`+"\uff46\uff49\uff52\uff4d\uff41"+`.de/">y</a> <a href="https://normal.example/">z</a>`+"\n")
@@ -273,9 +274,11 @@ func TestObfuscatedLinkWarning(t *testing.T) {
 	if n != 1 {
 		t.Errorf("Warnungen: %d", n)
 	}
+	// Nach UTS 46 sind beide Links intranet.firma.de, also intern: nur lokale
+	// Listen, nie ein externer Dienst.
 	for _, v := range r.Values {
-		if strings.Contains(v.Value, "xn--") || strings.Contains(v.Value, "firma") {
-			t.Errorf("verfremdete Domain als Prüfwert: %q", v.Value)
+		if strings.Contains(v.Value, "xn--") || (strings.Contains(v.Value, "firma") && !v.Internal) {
+			t.Errorf("verfremdete Domain als externer Prüfwert: %q", v.Value)
 		}
 	}
 	if link(r, "https://normal.example/") == nil {
