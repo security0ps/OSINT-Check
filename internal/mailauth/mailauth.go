@@ -49,6 +49,10 @@ type Signature struct {
 	// BodyChanged: Kopfzeilen gültig signiert, nur der Text passt nicht mehr
 	// (typisch für aus Outlook/Exchange gespeicherte oder umgeschriebene Mails).
 	BodyChanged bool `json:"body_changed,omitempty"`
+	// Expired nennt den Ablauf (x=) einer sonst gültigen Signatur. Er sagt
+	// nichts über die Echtheit: x= begrenzt nur, wie lange Prüfer sie
+	// akzeptieren sollen (RFC 6376, 3.5: "MAY be considered invalid").
+	Expired string `json:"expired,omitempty"`
 }
 
 // Result ist das Ergebnis der eigenen Prüfung.
@@ -125,6 +129,7 @@ func Check(ctx context.Context, data []byte, fromDomain string, lookup Lookup) *
 	verifs, err := dkim.VerifyWithOptions(bytes.NewReader(data), &dkim.VerifyOptions{
 		LookupTXT:        txt,
 		MaxVerifications: MaxSignatures,
+		IgnoreExpiration: true,
 	})
 	if errors.Is(err, dkim.ErrTooManySignatures) {
 		r.More, err = true, nil
@@ -138,6 +143,9 @@ func Check(ctx context.Context, data []byte, fromDomain string, lookup Lookup) *
 		s := Signature{Domain: strings.ToLower(v.Domain), Result: "pass"}
 		switch {
 		case v.Err == nil:
+			if !v.Expiration.IsZero() && time.Now().After(v.Expiration) {
+				s.Expired = v.Expiration.UTC().Format(time.RFC3339)
+			}
 		case dkim.IsTempFail(v.Err):
 			s.Result, s.Detail, temp = "temperror", "Schlüssel nicht abrufbar (DNS)", true
 		case dkim.IsPermFail(v.Err):

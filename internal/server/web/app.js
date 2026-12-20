@@ -796,6 +796,14 @@
   };
 
   // verifySummary: Kurzaussage und Stufe für den sichtbaren Absender.
+  // Eine abgelaufene Signatur (x=) war gültig; der Ablauf sagt nichts über
+  // die Echtheit und wird nur genannt.
+  function expiredNote(x) {
+    if (!x.expired) return '';
+    const at = new Date(x.expired).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+    return t(`, vom Versender bis ${at} befristet`, `, limited by the sender to ${at}`);
+  }
+
   function verifySummary(v) {
     const d = v.from_domain;
     const strong = v.policy === 'reject' || v.policy === 'quarantine';
@@ -839,7 +847,7 @@
     box.dataset.level = sum.level;
     box.append(el('p', 'mail-verify-main', sum.text));
     const ul = el('ul', 'hint small');
-    v.dkim.forEach((x) => ul.append(el('li', '', x.body_changed ? `DKIM ${x.domain}: ${t('Kopfzeilen gültig, Text verändert', 'headers valid, text changed')}` : `DKIM ${x.domain}: ${label(SIG_RESULTS, x.result)}${x.result === 'pass' ? (x.aligned ? t(', passt zum Absender', ', matches the sender') : t(', passt nicht zum Absender', ', does not match the sender')) : ''}${x.detail ? ` (${x.detail})` : ''}`)));
+    v.dkim.forEach((x) => ul.append(el('li', '', (x.body_changed ? `DKIM ${x.domain}: ${t('Kopfzeilen gültig, Text verändert', 'headers valid, text changed')}` : `DKIM ${x.domain}: ${label(SIG_RESULTS, x.result)}${x.result === 'pass' ? (x.aligned ? t(', passt zum Absender', ', matches the sender') : t(', passt nicht zum Absender', ', does not match the sender')) : ''}${x.detail ? ` (${x.detail})` : ''}`) + expiredNote(x))));
     if (v.more_signatures) ul.append(el('li', '', t('Weitere Signaturen nicht geprüft', 'Further signatures not checked')));
     ul.append(el('li', '', v.policy ? `DMARC ${v.policy_domain}: p=${v.policy}, ${t('Abgleich', 'alignment')} ${v.alignment}` : `DMARC: ${message(v.policy_error || 'Kein DMARC-Eintrag')}`));
     box.append(ul);
@@ -1507,7 +1515,7 @@
     if (m.auth.found) out.push(`- ${mdText(authNote({ ...m.auth, authserv_id: '' }))}${m.auth.authserv_id ? ` authserv-id: ${mdCode(m.auth.authserv_id)}` : ''}`);
     if (m.verify) {
       out.push(`- **${t('Eigene Prüfung (DKIM/DMARC)', 'Own check (DKIM/DMARC)')}:** ${mdText(verifySummary(m.verify).text)}`);
-      m.verify.dkim.forEach((x) => out.push(`  - DKIM ${mdCode(x.domain)}: ${mdText(label(SIG_RESULTS, x.result))}${x.result === 'pass' ? mdText(x.aligned ? t(', passt zum Absender', ', matches the sender') : t(', passt nicht zum Absender', ', does not match the sender')) : ''}`));
+      m.verify.dkim.forEach((x) => out.push(`  - DKIM ${mdCode(x.domain)}: ${mdText(label(SIG_RESULTS, x.result))}${x.result === 'pass' ? mdText(x.aligned ? t(', passt zum Absender', ', matches the sender') : t(', passt nicht zum Absender', ', does not match the sender')) : ''}${mdText(expiredNote(x))}`));
       if (m.verify.policy) out.push(`  - DMARC ${mdCode(m.verify.policy_domain)}: p=${mdText(m.verify.policy)}`);
     }
     m.warnings.forEach((w) => out.push(`- ${w.level === 'warn' ? '⚠ ' : ''}${mdText(message(w.text))}${w.detail ? ` ${mdCode(w.detail)}` : ''}`));
@@ -1697,7 +1705,7 @@
       p.append(printLabel(vl[2], t(vl[0], vl[1])));
       add(p, 'span', '', ' ' + safe(v.text));
       const ul = add(root, 'ul', 'p-reasons');
-      m.verify.dkim.forEach((x) => add(ul, 'li', '', `DKIM ${safe(x.domain)}: ${label(SIG_RESULTS, x.result)}${x.body_changed ? t(', Kopfzeilen gültig, Text verändert', ', headers valid, body changed') : ''}${x.result === 'pass' ? (x.aligned ? t(', passt zum Absender', ', matches the sender') : t(', passt nicht zum Absender', ', does not match the sender')) : ''}`));
+      m.verify.dkim.forEach((x) => add(ul, 'li', '', `DKIM ${safe(x.domain)}: ${label(SIG_RESULTS, x.result)}${x.body_changed ? t(', Kopfzeilen gültig, Text verändert', ', headers valid, body changed') : ''}${x.result === 'pass' ? (x.aligned ? t(', passt zum Absender', ', matches the sender') : t(', passt nicht zum Absender', ', does not match the sender')) : ''}${expiredNote(x)}`));
       if (m.verify.policy) add(ul, 'li', '', `DMARC ${safe(m.verify.policy_domain)}: p=${m.verify.policy}`);
       if (m.verify.policy_error) add(ul, 'li', '', `DMARC: ${message(m.verify.policy_error)}`);
     }

@@ -13,6 +13,7 @@
 ### Changed
 
 - Normalize host names according to Unicode UTS 46 (IDNA2008) with `golang.org/x/net/idna`. Equivalent spellings of internal domains are now recognized as internal instead of being rejected.
+- Accept DKIM signatures after their expiry time (`x=`) if they are otherwise valid, and show the expiry. Many newsletter services limit signatures to a few hours, so emails checked later were never confirmed. RFC 6376 allows both behaviours.
 - Emails saved from Outlook or Exchange whose text changed after a valid header signature show "cannot be verified" instead of a forgery warning.
 - The Markdown export button is now labelled "Markdown".
 

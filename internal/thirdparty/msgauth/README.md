@@ -34,6 +34,10 @@ den Kopf genau so sieht wie die Signaturprüfung.
   wie bisher „body hash did not verify“. Beides bleibt ein Fehler, keine
   Bestätigung. `isFail` erkennt den neuen Fehler.
 - `dkim/osint.go`: `IsBodyChanged`.
+- `dkim/verify.go`: `VerifyOptions.IgnoreExpiration`. Ist es gesetzt, wird
+  eine Signatur nach Ablauf von `x=` trotzdem geprüft; `Expiration` bleibt
+  gesetzt. RFC 6376, 3.5 erlaubt beides. OSINT-Check prüft Mails oft Tage
+  nach der Zustellung, viele Versender setzen `x=` nur Stunden nach `t=`.
 
 Aktualisieren: neuen Tag von GitHub holen, die Dateien ersetzen, die
 Ersetzung oben wiederholen, Tests laufen lassen und Commit hier eintragen.

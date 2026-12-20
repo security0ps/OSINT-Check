@@ -99,6 +99,10 @@ type VerifyOptions struct {
 	// signatures are verified, the rest are ignored and ErrTooManySignatures
 	// is returned. If zero, there is no maximum.
 	MaxVerifications int
+	// OSINT-Check: IgnoreExpiration prüft Signaturen auch nach Ablauf von x=.
+	// Mails werden oft Tage nach der Zustellung analysiert, viele Versender
+	// setzen x= nur Stunden nach t=. Expiration bleibt gesetzt.
+	IgnoreExpiration bool
 }
 
 // Verify checks if a message's signatures are valid. It returns one
@@ -274,7 +278,7 @@ func verify(h header, r io.Reader, sigField, sigValue string, options *VerifyOpt
 			return verif, permFailError("malformed expiration time: " + err.Error())
 		}
 		verif.Expiration = t
-		if now().After(t) {
+		if now().After(t) && (options == nil || !options.IgnoreExpiration) {
 			return verif, permFailError("signature has expired")
 		}
 	}

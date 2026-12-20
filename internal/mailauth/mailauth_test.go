@@ -212,3 +212,32 @@ func TestLFLineEndings(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 }
+
+// Viele Versender (z. B. Mailgun, customer.io) befristen Signaturen per x= auf
+// wenige Stunden. Eine sonst gültige Signatur bestätigt den Absender auch nach
+// Ablauf; der Ablauf wird nur angezeigt. Eine veränderte Mail bleibt ungültig.
+func TestExpiredSignature(t *testing.T) {
+	k := newKey(t)
+	msg := "From: Bank <info@bank.example>\r\nTo: a@b.example\r\nSubject: Rechnung\r\n\r\nbitte zahlen\r\n"
+	var b bytes.Buffer
+	expires := time.Now().Add(-48 * time.Hour).Truncate(time.Second)
+	if err := dkim.Sign(&b, strings.NewReader(msg), &dkim.SignOptions{Domain: "mail.bank.example", Selector: "s1", Signer: k.priv, Expiration: expires}); err != nil {
+		t.Fatal(err)
+	}
+	dns := fakeDNS{"s1._domainkey.mail.bank.example": k.txt, "_dmarc.bank.example": "v=DMARC1; p=reject"}
+	r := Check(context.Background(), b.Bytes(), "bank.example", dns.lookup)
+	if r.Sender != SenderConfirmed || len(r.DKIM) != 1 || r.DKIM[0].Result != "pass" || r.DKIM[0].Expired != expires.UTC().Format(time.RFC3339) {
+		t.Fatalf("abgelaufen, sonst gültig: %+v", r)
+	}
+	tampered := strings.Replace(b.String(), "Subject: Rechnung", "Subject: Mahnung", 1)
+	if r := Check(context.Background(), []byte(tampered), "bank.example", dns.lookup); r.Sender != SenderNotConfirmed || r.DKIM[0].Expired != "" {
+		t.Fatalf("abgelaufen und verändert: %+v", r)
+	}
+	b.Reset()
+	if err := dkim.Sign(&b, strings.NewReader(msg), &dkim.SignOptions{Domain: "mail.bank.example", Selector: "s1", Signer: k.priv, Expiration: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if r := Check(context.Background(), b.Bytes(), "bank.example", dns.lookup); r.Sender != SenderConfirmed || r.DKIM[0].Expired != "" {
+		t.Fatalf("nicht abgelaufen: %+v", r)
+	}
+}
