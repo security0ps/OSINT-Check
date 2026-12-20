@@ -360,7 +360,7 @@ func TestSlowDownloadDoesNotBlockStatus(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	start = time.Now()
-	if _, _, _, err := l.load(ctx, c); !errors.Is(err, context.DeadlineExceeded) {
+	if _, _, _, err := l.load(ctx, c, false); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("wartender Aufrufer: %v", err)
 	}
 	if d := time.Since(start); d > 500*time.Millisecond {
@@ -377,12 +377,12 @@ func TestCancelledLoaderLetsWaiterRetry(t *testing.T) {
 	c := NewClient(nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	first := make(chan error, 1)
-	go func() { _, _, _, err := l.load(ctx, c); first <- err }()
+	go func() { _, _, _, err := l.load(ctx, c, false); first <- err }()
 	for hits.Load() == 0 {
 		time.Sleep(5 * time.Millisecond)
 	}
 	second := make(chan error, 1)
-	go func() { _, _, _, err := l.load(context.Background(), c); second <- err }()
+	go func() { _, _, _, err := l.load(context.Background(), c, false); second <- err }()
 	time.Sleep(20 * time.Millisecond)
 	cancel()
 	if err := <-first; !errors.Is(err, context.Canceled) {

@@ -24,7 +24,7 @@ func verifyStatus(code int, err error) error {
 		return nil
 	}
 	if e := httpError(code); errors.Is(e, ErrUnauthorized) {
-		return ErrUnauthorized
+		return e // 401 und 403 bleiben für die Diagnose unterscheidbar
 	} else if e != nil {
 		return fmt.Errorf("%w: %w", ErrKeyUnverified, e)
 	}
@@ -114,4 +114,79 @@ func verifyAbuseCh(ctx context.Context, c *Client, key string) error {
 		return ErrUnauthorized
 	}
 	return ErrKeyUnverified
+}
+
+// Verbindungstests mit festen Testwerten. Ein regulärer Treffer oder ein
+// reguläres „nicht gefunden“ bestätigen Erreichbarkeit und Key.
+
+// SHA-256 einer leeren Datei.
+const testHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+func abuseStatus(name, status string, ok ...string) error {
+	for _, s := range ok {
+		if status == s {
+			return nil
+		}
+	}
+	if status == "" {
+		return errIncomplete
+	}
+	return statusError(name, status)
+}
+
+func testBazaar(ctx context.Context, c *Client, key string) error {
+	form := url.Values{"query": {"get_info"}, "hash": {testHash}}
+	code, data, err := c.do(ctx, http.MethodPost, c.base("https://mb-api.abuse.ch/api/v1")+"/", formHeaders(key), strings.NewReader(form.Encode()))
+	if err == nil {
+		err = httpError(code)
+	}
+	if err != nil {
+		return err
+	}
+	var r struct {
+		Status string `json:"query_status"`
+	}
+	if err := decode(data, &r); err != nil {
+		return err
+	}
+	return abuseStatus("MalwareBazaar", r.Status, "ok", "hash_not_found", "no_results")
+}
+
+func testThreatFox(ctx context.Context, c *Client, key string) error {
+	h := abuseKey(key)
+	h["Content-Type"] = "application/json"
+	body := `{"query":"search_ioc","search_term":"example.com","exact_match":true}`
+	code, data, err := c.do(ctx, http.MethodPost, c.base("https://threatfox-api.abuse.ch/api/v1")+"/", h, strings.NewReader(body))
+	if err == nil {
+		err = httpError(code)
+	}
+	if err != nil {
+		return err
+	}
+	var r struct {
+		Status string `json:"query_status"`
+	}
+	if err := decode(data, &r); err != nil {
+		return err
+	}
+	return abuseStatus("ThreatFox", r.Status, "ok", "no_result", "no_results")
+}
+
+// testCIRCL fragt die Statistik des Dienstes ab, ohne einen Hash zu senden.
+func testCIRCL(ctx context.Context, c *Client, _ string) error {
+	code, data, err := c.do(ctx, http.MethodGet, c.base("https://hashlookup.circl.lu")+"/info", nil, nil)
+	if err == nil {
+		err = httpError(code)
+	}
+	if err != nil {
+		return err
+	}
+	var r map[string]json.RawMessage
+	if err := decode(data, &r); err != nil {
+		return err
+	}
+	if len(r) == 0 {
+		return errIncomplete
+	}
+	return nil
 }

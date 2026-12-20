@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/publicsuffix"
@@ -30,6 +32,63 @@ type rdapDirectory struct {
 	fetched  time.Time
 	failedAt time.Time
 	lastErr  error
+	// fetches hält den letzten echten Abruf je Server (IANA und Registries).
+	mu      sync.Mutex
+	fetches map[string]Fetch
+}
+
+// maxRDAPServers begrenzt die gemerkten Server; es gibt nur wenige Hundert.
+const maxRDAPServers = 1000
+
+func (d *rdapDirectory) record(server string, err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.fetches == nil {
+		d.fetches = map[string]Fetch{}
+	}
+	f, ok := d.fetches[server]
+	if !ok && len(d.fetches) >= maxRDAPServers {
+		return
+	}
+	f.Name, f.Attempt, f.Class = server, time.Now(), ""
+	if err != nil {
+		f.Class = ErrorClass(err)
+	} else {
+		f.Success = f.Attempt
+	}
+	d.fetches[server] = f
+}
+
+func (d *rdapDirectory) registries() []Fetch {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]Fetch, 0, len(d.fetches))
+	for _, f := range d.fetches {
+		out = append(out, f)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// test lädt das Verzeichnis der IANA sofort neu. Registries werden dabei nicht
+// abgefragt, ihr Status entsteht nur aus echten Prüfungen.
+func (d *rdapDirectory) test(ctx context.Context, c *Client) error {
+	select {
+	case d.sem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-d.sem }()
+	servers, err := fetchRDAPBootstrap(ctx, c)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	d.record(SafeHost(c.base("https://data.iana.org/rdap")), err)
+	if err != nil {
+		return err
+	}
+	d.servers, d.fetched, d.lastErr = servers, time.Now(), nil
+	return nil
 }
 
 func newRDAP() *Source {
@@ -42,6 +101,10 @@ func newRDAP() *Source {
 		Check: func(ctx context.Context, c *Client, _ string, in ioc.Indicator) (Finding, error) {
 			return dir.check(ctx, c, in)
 		},
+		Test: func(ctx context.Context, c *Client, _ string) error {
+			return dir.test(ctx, c)
+		},
+		Registries: dir.registries,
 	}
 }
 
@@ -59,6 +122,9 @@ func (d *rdapDirectory) load(ctx context.Context, c *Client) (map[string]string,
 		return nil, d.lastErr
 	}
 	servers, err := fetchRDAPBootstrap(ctx, c)
+	if ctx.Err() == nil {
+		d.record(SafeHost(c.base("https://data.iana.org/rdap")), err)
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			d.failedAt, d.lastErr = time.Now(), fmt.Errorf("RDAP-Verzeichnis der IANA konnte nicht geladen werden: %w", err)
@@ -136,29 +202,38 @@ func (d *rdapDirectory) check(ctx context.Context, c *Client, in ioc.Indicator) 
 	if !ok {
 		return Finding{Verdict: Info, Summary: "Für diese Endung gibt es keinen RDAP-Dienst"}, nil
 	}
-	code, data, err := c.do(ctx, http.MethodGet, base+"domain/"+url.PathEscape(name), map[string]string{"Accept": "application/rdap+json, application/json"}, nil)
+	r, found, err := d.lookup(ctx, c, base, name)
 	if err != nil {
 		return Finding{}, err
 	}
-	if code == http.StatusNotFound {
+	if !found {
 		return Finding{Verdict: NotFound, Summary: "Domain bei der Registry nicht gefunden"}, nil
 	}
-	if err := httpError(code); err != nil {
-		return Finding{}, err
-	}
-	var r rdapDomain
-	if err := decode(data, &r); err != nil {
-		return Finding{}, err
-	}
-	// RFC 9083: Domain-Objekte nennen ihren Namen in ldhName. Fehlt er oder
-	// gehört die Antwort zu einer anderen Domain, ist sie unbrauchbar.
-	if r.LDHName == "" {
-		return Finding{}, errIncomplete
-	}
-	if !strings.EqualFold(strings.TrimSuffix(r.LDHName, "."), name) {
-		return Finding{}, errOtherIndicator
-	}
 	return rdapFinding(name, r, time.Now()), nil
+}
+
+// lookup fragt die Registry und merkt sich das Ergebnis je Server. HTTP 404
+// ist eine reguläre Antwort.
+func (d *rdapDirectory) lookup(ctx context.Context, c *Client, base, name string) (rdapDomain, bool, error) {
+	var r rdapDomain
+	code, data, err := c.do(ctx, http.MethodGet, base+"domain/"+url.PathEscape(name), map[string]string{"Accept": "application/rdap+json, application/json"}, nil)
+	notFound := err == nil && code == http.StatusNotFound
+	if err == nil && !notFound {
+		if err = httpError(code); err == nil {
+			err = decode(data, &r)
+		}
+		// RFC 9083: Domain-Objekte nennen ihren Namen in ldhName. Fehlt er
+		// oder gehört die Antwort zu einer anderen Domain, ist sie unbrauchbar.
+		if err == nil && r.LDHName == "" {
+			err = errIncomplete
+		} else if err == nil && !strings.EqualFold(strings.TrimSuffix(r.LDHName, "."), name) {
+			err = errOtherIndicator
+		}
+	}
+	if ctx.Err() == nil {
+		d.record(SafeHost(base), err)
+	}
+	return r, !notFound, err
 }
 
 func rdapFinding(name string, r rdapDomain, now time.Time) Finding {

@@ -92,8 +92,10 @@ func run(trustProxy bool) error {
 			all = append(all, src)
 		}
 	}
+	var disabled []server.DisabledSource
 	for _, src := range all {
 		if cfg.Disabled(src.ID) {
+			disabled = append(disabled, server.DisabledSource{ID: src.ID, Name: src.Name})
 			continue
 		}
 		if l, ok := cfg.Limits[src.ID]; ok {
@@ -103,7 +105,7 @@ func run(trustProxy bool) error {
 		cfgs = append(cfgs, &engine.SourceConfig{Source: src, Key: key, Limiter: engine.NewLimiter(src.Limit)})
 	}
 	eng := engine.New(sources.NewClient(nil), cfgs, ioc.Options{InternalDomains: cfg.InternalDomains})
-	handler := server.New(eng, server.Options{Version: version, MailDKIM: cfg.MailDKIMEnabled(), Credentials: credentials, Password: cfg.Password, TrustProxy: trustProxy})
+	handler := server.New(eng, server.Options{Version: version, MailDKIM: cfg.MailDKIMEnabled(), Credentials: credentials, Password: cfg.Password, TrustProxy: trustProxy, Disabled: disabled})
 
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 120 * time.Second}
 	build := runtime.Version()

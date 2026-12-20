@@ -89,7 +89,7 @@ func checkVT(ctx context.Context, c *Client, key string, in ioc.Indicator) (Find
 	// Ohne data.attributes ist die Antwort unbrauchbar, das ist keine
 	// Entwarnung, sondern ein Fehler der Quelle.
 	if r.Data == nil || r.Data.Attributes == nil {
-		return Finding{}, errors.New("Antwort des Dienstes hat ein unerwartetes Format")
+		return Finding{}, errFormat
 	}
 	a := r.Data.Attributes
 	s := a.Stats
@@ -218,10 +218,10 @@ func checkAbuseIPDB(ctx context.Context, c *Client, key string, in ioc.Indicator
 
 // errIncomplete steht für eine Antwort mit HTTP 200, der Pflichtangaben
 // fehlen. Sie ergibt einen Fehler der Quelle statt einer Einstufung.
-var errIncomplete = errors.New("Antwort des Dienstes ist unvollständig")
+var errIncomplete = classed(ClassMalformed, "Antwort des Dienstes ist unvollständig", nil)
 
 // errOtherIndicator: Die Antwort gehört zu einem anderen Wert als angefragt.
-var errOtherIndicator = errors.New("Antwort des Dienstes gehört zu einem anderen Wert")
+var errOtherIndicator = classed(ClassMalformed, "Antwort des Dienstes gehört zu einem anderen Wert", nil)
 
 // sameHash meldet, ob einer der Hashes der Antwort der angefragte ist.
 func sameHash(want string, got ...string) bool {
@@ -408,7 +408,7 @@ func checkURLhaus(ctx context.Context, c *Client, key string, in ioc.Indicator) 
 	case "no_results":
 		return Finding{Verdict: NotFound, Summary: "Nicht bei URLhaus gelistet"}, nil
 	default:
-		return Finding{}, fmt.Errorf("URLhaus meldet: %s", r.Status)
+		return Finding{}, statusError("URLhaus", r.Status)
 	}
 	if r.Reference == "" {
 		return Finding{}, errIncomplete
@@ -468,6 +468,7 @@ func malwareBazaar() *Source {
 		License: abuseChLicense,
 		Signup:  "https://auth.abuse.ch/",
 		Check:   checkBazaar,
+		Test:    testBazaar,
 	}
 }
 
@@ -503,14 +504,14 @@ func checkBazaar(ctx context.Context, c *Client, key string, in ioc.Indicator) (
 		return Finding{Verdict: NotFound, Summary: "Nicht in MalwareBazaar"}, nil
 	case "ok", "":
 	default:
-		return Finding{}, fmt.Errorf("MalwareBazaar meldet: %s", r.Status)
+		return Finding{}, statusError("MalwareBazaar", r.Status)
 	}
 	var sample bazaarSample
 	var list []bazaarSample
 	if json.Unmarshal(r.Data, &list) == nil && len(list) > 0 {
 		sample = list[0]
 	} else if err := decode(data, &sample); err != nil || sample.SHA256 == "" {
-		return Finding{}, errors.New("Antwort des Dienstes hat ein unerwartetes Format")
+		return Finding{}, errFormat
 	}
 	if !sameHash(in.Value, sample.SHA256, sample.SHA1, sample.MD5) {
 		return Finding{}, errOtherIndicator
@@ -534,6 +535,7 @@ func threatFox() *Source {
 		License: abuseChLicense,
 		Signup:  "https://auth.abuse.ch/",
 		Check:   checkThreatFox,
+		Test:    testThreatFox,
 	}
 }
 
@@ -577,7 +579,7 @@ func checkThreatFox(ctx context.Context, c *Client, key string, in ioc.Indicator
 		return notFound, nil
 	}
 	if r.Status != "ok" {
-		return Finding{}, fmt.Errorf("ThreatFox meldet: %s", r.Status)
+		return Finding{}, statusError("ThreatFox", r.Status)
 	}
 	if trimmed := bytes.TrimSpace(r.Data); len(trimmed) == 0 || trimmed[0] != '[' {
 		return notFound, nil // bei null Treffern ist data ein Text
@@ -724,6 +726,7 @@ func circl() *Source {
 		License: "Öffentlicher Dienst ohne API-Key",
 		Signup:  "https://www.circl.lu/services/hashlookup/",
 		Check:   checkCIRCL,
+		Test:    testCIRCL,
 	}
 }
 
@@ -788,6 +791,27 @@ type feodoList struct {
 	mu      sync.Mutex
 	entries map[string]feodoEntry
 	fetched time.Time
+	// last hat eine eigene Sperre, weil mu während des Downloads gehalten
+	// wird und die Statusanzeige nicht darauf warten soll.
+	lastMu sync.Mutex
+	last   Fetch
+}
+
+func (l *feodoList) download() Fetch {
+	l.lastMu.Lock()
+	defer l.lastMu.Unlock()
+	return l.last
+}
+
+func (l *feodoList) record(err error) {
+	l.lastMu.Lock()
+	defer l.lastMu.Unlock()
+	l.last.Attempt, l.last.Class = time.Now(), ""
+	if err != nil {
+		l.last.Class = ErrorClass(err)
+	} else {
+		l.last.Success = l.last.Attempt
+	}
 }
 
 func newFeodo() *Source {
@@ -801,13 +825,18 @@ func newFeodo() *Source {
 		Check: func(ctx context.Context, c *Client, _ string, in ioc.Indicator) (Finding, error) {
 			return list.check(ctx, c, in)
 		},
+		Download: list.download,
+		Test: func(ctx context.Context, c *Client, _ string) error {
+			_, err := list.load(ctx, c, true)
+			return err
+		},
 	}
 }
 
-func (l *feodoList) load(ctx context.Context, c *Client) (map[string]feodoEntry, error) {
+func (l *feodoList) load(ctx context.Context, c *Client, force bool) (map[string]feodoEntry, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.entries != nil && time.Since(l.fetched) < time.Hour {
+	if !force && l.entries != nil && time.Since(l.fetched) < time.Hour {
 		return l.entries, nil
 	}
 	code, data, err := c.do(ctx, http.MethodGet, c.base("https://feodotracker.abuse.ch")+"/downloads/ipblocklist.json", nil, nil)
@@ -822,8 +851,12 @@ func (l *feodoList) load(ctx context.Context, c *Client) (map[string]feodoEntry,
 		err = errIncomplete
 	}
 	if err != nil {
+		if ctx.Err() == nil {
+			l.record(err)
+		}
 		return nil, fmt.Errorf("Feodo-Liste konnte nicht aktualisiert werden: %w", err)
 	}
+	l.record(nil)
 	l.entries = make(map[string]feodoEntry, len(list))
 	for _, e := range list {
 		l.entries[e.IP] = e
@@ -835,7 +868,7 @@ func (l *feodoList) load(ctx context.Context, c *Client) (map[string]feodoEntry,
 var reSafeIP = regexp.MustCompile(`^[0-9.]+$`)
 
 func (l *feodoList) check(ctx context.Context, c *Client, in ioc.Indicator) (Finding, error) {
-	entries, err := l.load(ctx, c)
+	entries, err := l.load(ctx, c, false)
 	if err != nil {
 		return Finding{}, err
 	}

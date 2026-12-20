@@ -193,7 +193,13 @@ const language = (() => {
     "unknown_key": "Unknown key name",
     "key_rejected": "The service rejected the key. It was not saved",
     "key_unverified": "The key could not be tested with the service. It was not saved",
-    "save_failed": "Could not save settings"
+    "save_failed": "Could not save settings",
+    "source_missing": "Source not found",
+    "test_unavailable": "No connection test is available for this source",
+    "test_not_configured": "A connection test needs an API key",
+    "test_running": "A connection test is already running for this source",
+    "test_daily_limit": "Daily limit of the source reached, the test was not run",
+    "test_timeout": "The test was stopped after 30 seconds"
   };
   const patterns = [
     [/^Widerspruch: (\d+) Quelle\(n\) stufen den Wert als unauffällig ein$/, 'Conflicting evidence: $1 source(s) rate the indicator as clean'],
@@ -209,6 +215,9 @@ const language = (() => {
     [/^(URLhaus|MalwareBazaar|ThreatFox) meldet: (.*)$/, '$1 reports: $2'],
     [/^Malware-Sample bekannt: (.*)$/, 'Known malware sample: $1'],
     [/^Dienst nicht erreichbar: (.*)$/, 'Service unreachable: $1'],
+    [/^Proxy-Verbindung fehlgeschlagen: (.*)$/, 'Proxy connection failed: $1'],
+    [/^TLS-Zertifikat nicht vertrauenswürdig: (.*)$/, 'TLS certificate not trusted: $1'],
+    [/^Name des Dienstes nicht auflösbar: (.*)$/, 'Service name could not be resolved: $1'],
     [/^Dienst meldet Störung \(HTTP (\d+)\)$/, 'Service error (HTTP $1)'],
     [/^unerwartete Antwort \(HTTP (\d+)\)$/, 'Unexpected response (HTTP $1)'],
     [/^Nicht lesbar: ([\s\S]*)$/, 'Could not read: $1'],

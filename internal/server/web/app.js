@@ -981,6 +981,139 @@
 
   let keyBusy = false; // nur eine Key-Änderung zur Zeit
   const keyFeedback = {}; // letzte Rückmeldung je Key, übersteht den Neuaufbau
+  const testFeedback = {}; // letzte Rückmeldung je Verbindungstest
+  const testsRunning = new Set();
+
+  // Status einer Quelle: Text, Farbe (grün, gelb, rot, grau) immer mit Text.
+  const HEALTH = {
+    operational: ['Betriebsbereit', 'Operational', 'clean'],
+    rate_limited: ['Limit erreicht', 'Rate limited', 'suspicious'],
+    auth_failed: ['Anmeldung fehlgeschlagen', 'Authentication failed', 'malicious'],
+    connection_failed: ['Verbindung fehlgeschlagen', 'Connection failed', 'malicious'],
+    tls_error: ['TLS-Zertifikatsfehler', 'TLS certificate error', 'malicious'],
+    dns_failed: ['DNS-Auflösung fehlgeschlagen', 'DNS resolution failed', 'malicious'],
+    timeout: ['Zeitüberschreitung', 'Timeout', 'suspicious'],
+    service_error: ['Störung beim Dienst', 'Service error', 'suspicious'],
+    invalid_response: ['Ungültige Antwort', 'Invalid response', 'malicious'],
+    not_configured: ['Nicht konfiguriert', 'Not configured', ''],
+    not_tested: ['Nicht getestet', 'Not tested', ''],
+    stale: ['Veraltet', 'Stale', 'suspicious'],
+    disabled: ['Deaktiviert', 'Disabled', ''],
+  };
+  const DIAGNOSES = {
+    invalid_key: ['Der Dienst lehnt den API-Key ab.', 'The service rejects the API key.'],
+    missing_permission: ['Der API-Key hat keine Berechtigung für diese Abfrage.', 'The API key lacks permission for this request.'],
+    rate_limit: ['Der Dienst meldet ein erreichtes Abfragelimit.', 'The service reports that its rate limit was reached.'],
+    tls_untrusted: ['Das TLS-Zertifikat ist nicht vertrauenswürdig. Die Prüfung bleibt aktiv; im Firmennetz fehlt oft das Stammzertifikat eines TLS-Proxys.', 'The TLS certificate is not trusted. Verification stays on; on company networks the root certificate of a TLS proxy is often missing.'],
+    dns: ['Der Name des Dienstes lässt sich nicht auflösen.', 'The service name cannot be resolved.'],
+    proxy: ['Der Proxy ist nicht erreichbar oder lehnt die Verbindung ab.', 'The proxy is unreachable or refuses the connection.'],
+    timeout: ['Der Dienst hat nicht rechtzeitig geantwortet.', 'The service did not answer in time.'],
+    unreachable: ['Der Dienst ist nicht erreichbar.', 'The service is unreachable.'],
+    service_error: ['Der Dienst meldet eine Störung.', 'The service reports an error.'],
+    malformed: ['Die Antwort war unvollständig oder unerwartet und wurde nicht gewertet.', 'The response was incomplete or unexpected and was not used.'],
+  };
+
+  function healthBadge(status) {
+    const h = HEALTH[status] || HEALTH.not_tested;
+    const b = el('span', 'badge', t(h[0], h[1]));
+    if (h[2]) b.dataset.v = h[2];
+    return b;
+  }
+
+  function when(iso) {
+    return iso ? new Date(iso).toLocaleString(language.current) : '';
+  }
+
+  // Zeilen mit Diagnose, Zeiten, Kontingent und Testknopf einer Quelle.
+  function healthDetails(s, row) {
+    const h = s.health || { status: 'not_tested' };
+    const lines = [];
+    if (h.status === 'stale' && HEALTH[h.last_status]) {
+      lines.push(t('Letzter Stand älter als 30 Minuten: ', 'Last status older than 30 minutes: ') + t(...HEALTH[h.last_status].slice(0, 2)));
+    }
+    if (h.diagnosis && DIAGNOSES[h.diagnosis]) lines.push(t(...DIAGNOSES[h.diagnosis]));
+    const times = [];
+    if (h.last_request) times.push(t('Letzte Anfrage ', 'Last request ') + when(h.last_request));
+    if (h.last_success) times.push(t('letzter Erfolg ', 'last success ') + when(h.last_success));
+    else if (h.last_request) times.push(t('seit dem Start kein Erfolg', 'no success since start'));
+    if (times.length) lines.push(times.join(', '));
+    if (!s.list) {
+      const quota = s.limit.per_day
+        ? `${s.used_today} ${t('von', 'of')} ${s.limit.per_day} ${t('Anfragen heute genutzt', 'requests used today')}`
+        : `${s.used_today} ${t('Anfragen heute', 'requests today')}`;
+      lines.push(quota + (s.limit.per_minute ? `, ${t('höchstens', 'at most')} ${s.limit.per_minute}/${t('Minute', 'minute')}` : ''));
+    }
+    lines.forEach(line => row.append(el('span', 'hint small health-line', line)));
+    if (h.registries && h.registries.length) {
+      const box = el('details', 'small registries');
+      box.append(el('summary', '', `${t('RDAP-Server', 'RDAP servers')} (${h.registries.length})`));
+      const list = el('ul');
+      h.registries.forEach((r) => {
+        const li = el('li');
+        li.append(healthBadge(r.status), el('span', '', ' ' + r.name + (r.last_request ? ' · ' + when(r.last_request) : '')));
+        list.append(li);
+      });
+      box.append(list);
+      row.append(box);
+    }
+    const status = el('p', 'key-status');
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+    // Die Rückmeldung wird als Daten gemerkt und bei jedem Aufbau in der
+    // aktuellen Sprache formuliert.
+    const feedbackText = (f) => {
+      if (f.pending) return t('Verbindung wird getestet …', 'Testing connection …');
+      if (f.error) return message(f.error, f.code);
+      const st = HEALTH[f.status] || HEALTH.not_tested;
+      return f.ok
+        ? t('Test erfolgreich: ', 'Test passed: ') + t(st[0], st[1])
+        : t('Test fehlgeschlagen: ', 'Test failed: ') + t(st[0], st[1]) + (DIAGNOSES[f.diagnosis] ? ' – ' + t(...DIAGNOSES[f.diagnosis]) : '');
+    };
+    const show = (f) => {
+      testFeedback[s.id] = f;
+      status.dataset.kind = f.pending ? 'pending' : (f.ok ? 'ok' : 'error');
+      status.textContent = feedbackText(f);
+    };
+    if (testFeedback[s.id]) show(testFeedback[s.id]);
+    if (h.status === 'not_configured') {
+      row.append(el('span', 'hint small', t('Ohne API-Key ist kein Verbindungstest möglich.', 'A connection test needs an API key.')));
+    } else if (!h.testable) {
+      row.append(el('span', 'hint small', t('Für diese Quelle gibt es keinen Verbindungstest.', 'No connection test is available for this source.')));
+    } else {
+      const actions = el('div', 'copy-row');
+      const button = el('button', 'btn ghost small', t('Verbindung testen', 'Test connection'));
+      button.type = 'button';
+      button.disabled = testsRunning.has(s.id);
+      button.setAttribute('aria-describedby', 'testHint-' + s.id);
+      const hint = el('span', 'hint small', s.list
+        ? t('Lädt die Liste sofort neu.', 'Reloads the list right away.')
+        : t('Sendet eine Anfrage mit einem festen Testwert, nie mit deinen Werten. Sie zählt gegen das Kontingent des Dienstes.', 'Sends one request with a fixed test value, never with your values. It counts against the service quota.'));
+      hint.id = 'testHint-' + s.id;
+      button.addEventListener('click', async () => {
+        if (testsRunning.has(s.id)) return;
+        testsRunning.add(s.id);
+        button.disabled = true;
+        show({ pending: true });
+        try {
+          const res = await api(`sources/${encodeURIComponent(s.id)}/test`, 'POST');
+          testFeedback[s.id] = { ok: res.ok, status: res.health && res.health.status, diagnosis: res.diagnosis };
+        } catch (error) {
+          if (error.status === 401) { location.reload(); return; }
+          testFeedback[s.id] = { error: error.message, code: error.code };
+        } finally {
+          testsRunning.delete(s.id);
+        }
+        try {
+          meta = await api('meta');
+          applyMeta();
+        } catch (_) { /* Anzeige bleibt beim letzten Stand */ }
+        renderSources();
+      });
+      actions.append(button, hint);
+      row.append(actions);
+    }
+    row.append(status);
+  }
 
   function renderSources() {
     const box = $('sourcesList');
@@ -991,14 +1124,10 @@
       const row = el('div', 'source-row');
       const top = el('div', 'source-top');
       top.append(el('span', 'source-name', sourceName(s.name)));
-      const state = el('span', 'badge', s.configured ? t('Aktiv', 'Active') : label(STATES, 'no_key'));
-      if (s.configured) state.dataset.v = 'clean';
-      top.append(state);
+      top.append(healthBadge(s.health && s.health.status));
       row.append(top);
-      const limits = [];
-      if (s.limit.per_minute) limits.push(`${s.limit.per_minute}/${t('Minute', 'minute')}`);
-      if (s.limit.per_day) limits.push(`${s.limit.per_day}/${t('Tag', 'day')}, ${s.used_today} ${t('heute genutzt', 'used today')}`);
-      row.append(el('span', 'hint small', [message(s.license), limits.join(', ')].filter(Boolean).join('. ')));
+      row.append(el('span', 'hint small', message(s.license)));
+      healthDetails(s, row);
       if (s.signup && isSafeLink(s.signup)) {
         const a = el('a', 'small', s.key_name ? t('API-Key holen', 'Get API key') : 'Website');
         a.href = s.signup; a.target = '_blank'; a.rel = 'noopener noreferrer';
@@ -1081,6 +1210,13 @@
       }
       box.append(row);
     });
+    (meta.disabled_sources || []).forEach((s) => {
+      const row = el('div', 'source-row');
+      const top = el('div', 'source-top');
+      top.append(el('span', 'source-name', sourceName(s.name)), healthBadge('disabled'));
+      row.append(top, el('span', 'hint small', t('In der config.json unter disabled_sources abgeschaltet.', 'Turned off in config.json under disabled_sources.')));
+      box.append(row);
+    });
     renderLists(box);
   }
 
@@ -1113,11 +1249,7 @@
       const row = el('div', 'source-row');
       const top = el('div', 'source-top');
       top.append(el('span', 'source-name', s.name));
-      const badge = el('span', 'badge', st.error && !st.entries ? t('Fehler', 'Error') : t('Aktiv', 'Active'));
-      if (st.error && !st.entries) badge.dataset.v = 'malicious';
-      else if (st.error) badge.dataset.v = 'suspicious';
-      else badge.dataset.v = 'clean';
-      top.append(badge);
+      top.append(healthBadge(s.health && s.health.status));
       row.append(top);
       row.append(el('span', 'hint small list-url', st.url));
       const info = [t('Gruppe ', 'Group ') + st.group, label3(st.verdict), t(`alle ${st.refresh_minutes} Min.`, `every ${st.refresh_minutes} min`)];
@@ -1125,6 +1257,7 @@
       else info.push(t('noch nicht geladen', 'not loaded yet'));
       row.append(el('span', 'hint small', info.join(' · ')));
       if (st.error) row.append(el('span', 'small list-error', message(st.error)));
+      healthDetails(s, row);
       if (meta.editable && s.web_list) {
         const actions = el('div', 'copy-row');
         const edit = el('button', 'btn ghost small', t('Bearbeiten', 'Edit'));
@@ -1506,6 +1639,7 @@
     });
     if (live) render(live);
     if (mail) renderMail();
+    if (meta && meta.sources && $('sourcesList').childElementCount) renderSources();
   });
   init();
 })();

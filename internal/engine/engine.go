@@ -93,6 +93,10 @@ type Engine struct {
 	// admitting zählt Aufträge, die einen Platz reserviert haben und gerade
 	// außerhalb der Sperre zerlegt werden.
 	admitting int
+	// hmu schützt den Quellenstatus und laufende Verbindungstests.
+	hmu     sync.Mutex
+	health  map[string]sources.Fetch
+	testing map[string]bool
 }
 
 type cacheEntry struct {
@@ -103,7 +107,8 @@ type cacheEntry struct {
 // New erstellt die Engine.
 func New(client *sources.Client, cfgs []*SourceConfig, parse ioc.Options) *Engine {
 	parse.MaxItems = MaxIndicators
-	return &Engine{client: client, sources: cfgs, cache: map[string]cacheEntry{}, jobs: map[string]*Job{}, parse: parse}
+	return &Engine{client: client, sources: cfgs, cache: map[string]cacheEntry{}, jobs: map[string]*Job{}, parse: parse,
+		health: map[string]sources.Fetch{}, testing: map[string]bool{}}
 }
 
 // Sources liefert eine Kopie der aktiven Quellen.
@@ -150,11 +155,17 @@ func (e *Engine) Client() *sources.Client { return e.client }
 // SetKey ändert einen API-Key zur Laufzeit.
 func (e *Engine) SetKey(keyName, value string) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	var changed []string
 	for _, s := range e.sources {
 		if s.Source.KeyName == keyName {
 			s.Key = value
+			changed = append(changed, s.Source.ID)
 		}
+	}
+	e.mu.Unlock()
+	// Der Status galt für den alten Key.
+	for _, id := range changed {
+		e.resetHealth(id)
 	}
 }
 
@@ -356,6 +367,9 @@ func (e *Engine) runCheck(ctx context.Context, job *Job, item, idx int, cfg Sour
 	job.set(item, idx, func(r *Result) { r.Status = sources.StatusPending })
 	finding, err := cfg.Source.Check(ctx, e.client, cfg.Key, in)
 	now := time.Now().UTC()
+	if ctx.Err() == nil && !ownFetches(cfg.Source) {
+		e.record(cfg.Source.ID, cfg.Key, err)
+	}
 	switch {
 	case err == nil:
 		if cache {

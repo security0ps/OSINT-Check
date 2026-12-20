@@ -3,6 +3,7 @@ package sources
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -97,7 +98,7 @@ func TestAuthAndRateErrors(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 	c, _ = fake(t, "https://www.virustotal.com/api/v3", 429, `{}`)
-	if _, err := checkVT(context.Background(), c, "K", ind(t, sha)); err != ErrRateLimited {
+	if _, err := checkVT(context.Background(), c, "K", ind(t, sha)); !errors.Is(err, ErrRateLimited) || ErrorClass(err) != ClassRateLimit {
 		t.Fatalf("got %v", err)
 	}
 }

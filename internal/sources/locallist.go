@@ -81,7 +81,7 @@ func LoadLocalList(ctx context.Context, c *Client, lc ListConfig) (*Source, int,
 	}
 	// Eine neue Liste hat keinen älteren Stand, ein Fehlschlag kommt also
 	// immer als Fehler zurück.
-	data, _, _, err := l.load(ctx, c)
+	data, _, _, err := l.load(ctx, c, false)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -145,6 +145,8 @@ func newLocalList(lc ListConfig) (*Source, *localList, error) {
 		Local:        true,
 		Check:        l.check,
 		ListStatus:   l.status,
+		Download:     l.download,
+		Test:         l.test,
 		SupportsType: l.supports,
 	}, l, nil
 }
@@ -205,16 +207,16 @@ func (l *localList) status() ListStatus {
 // load liefert die Liste und ob sie veraltet ist. Es läuft höchstens ein
 // Download zur Zeit, weitere Aufrufer warten darauf, solange ihr Kontext es
 // zulässt. Schlägt das Laden fehl, gilt bis listMaxAge der letzte Stand.
-func (l *localList) load(ctx context.Context, c *Client) (*listData, time.Time, bool, error) {
+func (l *localList) load(ctx context.Context, c *Client, force bool) (*listData, time.Time, bool, error) {
 	for {
 		l.mu.Lock()
 		now := time.Now()
-		if l.data != nil && now.Sub(l.fetched) < l.refresh {
+		if !force && l.data != nil && now.Sub(l.fetched) < l.refresh {
 			data, fetched := l.data, l.fetched
 			l.mu.Unlock()
 			return data, fetched, false, nil
 		}
-		if !l.tried.IsZero() && now.Sub(l.tried) < listRetry && l.lastErr != nil {
+		if !force && !l.tried.IsZero() && now.Sub(l.tried) < listRetry && l.lastErr != nil {
 			data, fetched, stale, err := l.fallbackLocked(now)
 			l.mu.Unlock()
 			return data, fetched, stale, err
@@ -223,6 +225,7 @@ func (l *localList) load(ctx context.Context, c *Client) (*listData, time.Time, 
 			l.mu.Unlock()
 			select {
 			case <-wait:
+				force = false // der gerade beendete Download ist frisch
 				continue
 			case <-ctx.Done():
 				return nil, time.Time{}, false, ctx.Err()
@@ -350,8 +353,33 @@ func listKey(t ioc.Type, v string) string {
 	return string(t) + "|" + v
 }
 
+// test lädt die Liste sofort neu und meldet einen Fehlschlag, auch wenn der
+// letzte Stand weiter gilt.
+func (l *localList) test(ctx context.Context, c *Client, _ string) error {
+	start := time.Now()
+	if _, _, _, err := l.load(ctx, c, true); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.lastErr != nil && !l.tried.Before(start) {
+		return l.lastErr
+	}
+	return nil
+}
+
+func (l *localList) download() Fetch {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	f := Fetch{Attempt: l.tried, Success: l.fetched}
+	if l.lastErr != nil {
+		f.Class = ErrorClass(l.lastErr)
+	}
+	return f
+}
+
 func (l *localList) check(ctx context.Context, c *Client, _ string, in ioc.Indicator) (Finding, error) {
-	data, fetched, stale, err := l.load(ctx, c)
+	data, fetched, stale, err := l.load(ctx, c, false)
 	if err != nil {
 		return Finding{}, err
 	}

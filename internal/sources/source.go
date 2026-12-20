@@ -83,6 +83,14 @@ type Source struct {
 	Check      func(ctx context.Context, c *Client, key string, in ioc.Indicator) (Finding, error)
 	// Verify prüft einen Key an einer Stelle, die einen gültigen Key verlangt.
 	Verify func(ctx context.Context, c *Client, key string) error
+	// Test prüft die Verbindung mit einem festen Testwert, nie mit Werten
+	// der Nutzer. Fehlt Test, gilt Verify.
+	Test func(ctx context.Context, c *Client, key string) error
+	// Download meldet den letzten echten Abruf bei Quellen, die eine ganze
+	// Liste laden (eigene Listen, Feodo). Ihr Status kommt nur daher.
+	Download func() Fetch
+	// Registries meldet den letzten Abruf je RDAP-Server.
+	Registries func() []Fetch
 }
 
 // Supports meldet, ob die Quelle den Typ abfragen kann.
@@ -114,6 +122,9 @@ type Client struct {
 
 // NewClient erzeugt einen Client mit festen Zeitlimits.
 func NewClient(transport http.RoundTripper) *Client {
+	if transport == nil {
+		transport = defaultTransport()
+	}
 	return &Client{HTTP: &http.Client{Timeout: 25 * time.Second, Transport: transport, CheckRedirect: sameHostRedirect}}
 }
 
@@ -147,19 +158,12 @@ func (c *Client) do(ctx context.Context, method, url string, headers map[string]
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		var ue interface{ Timeout() bool }
-		if errors.As(err, &ue) && ue.Timeout() {
-			return 0, nil, errors.New("Zeitüberschreitung beim Dienst")
-		}
-		if ctx.Err() != nil {
-			return 0, nil, ctx.Err()
-		}
-		return 0, nil, fmt.Errorf("Dienst nicht erreichbar: %s", SafeHost(url))
+		return 0, nil, transportError(ctx, err, url)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	if err != nil {
-		return 0, nil, errors.New("Antwort konnte nicht gelesen werden")
+		return 0, nil, classed(ClassUnreachable, "Antwort konnte nicht gelesen werden", nil)
 	}
 	return resp.StatusCode, data, nil
 }
@@ -181,22 +185,26 @@ func httpError(code int) error {
 	switch {
 	case code == 200:
 		return nil
-	case code == 401 || code == 403:
-		return ErrUnauthorized
+	case code == 401:
+		return classed(ClassInvalidKey, ErrUnauthorized.Error(), ErrUnauthorized)
+	case code == 403:
+		return classed(ClassPermission, ErrUnauthorized.Error(), ErrUnauthorized)
 	case code == 429:
-		return ErrRateLimited
+		return classed(ClassRateLimit, ErrRateLimited.Error(), ErrRateLimited)
 	case code >= 500:
-		return fmt.Errorf("Dienst meldet Störung (HTTP %d)", code)
+		return classed(ClassServiceError, fmt.Sprintf("Dienst meldet Störung (HTTP %d)", code), nil)
 	}
-	return fmt.Errorf("unerwartete Antwort (HTTP %d)", code)
+	return classed(ClassMalformed, fmt.Sprintf("unerwartete Antwort (HTTP %d)", code), nil)
 }
 
 func decode(data []byte, v any) error {
 	if err := json.Unmarshal(data, v); err != nil {
-		return errors.New("Antwort des Dienstes hat ein unerwartetes Format")
+		return errFormat
 	}
 	return nil
 }
+
+var errFormat = classed(ClassMalformed, "Antwort des Dienstes hat ein unerwartetes Format", nil)
 
 func addKV(list []KV, k, v string) []KV {
 	if strings.TrimSpace(v) == "" {

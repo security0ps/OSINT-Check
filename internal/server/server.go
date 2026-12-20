@@ -58,6 +58,14 @@ type Options struct {
 	// an die Absenderdomain). MailLookup ersetzt in Tests den Resolver.
 	MailDKIM   bool
 	MailLookup mailauth.Lookup
+	// Disabled nennt Quellen, die in der config.json abgeschaltet sind.
+	Disabled []DisabledSource
+}
+
+// DisabledSource ist eine abgeschaltete Quelle für die Statusanzeige.
+type DisabledSource struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // Server ist der HTTP-Handler.
@@ -97,6 +105,7 @@ func New(eng *engine.Engine, opt Options) *Server {
 	s.mux.HandleFunc("PUT /api/key", s.auth(s.handleKey))
 	s.mux.HandleFunc("PUT /api/lists", s.auth(s.handleListPut))
 	s.mux.HandleFunc("DELETE /api/lists/{id}", s.auth(s.handleListDelete))
+	s.mux.HandleFunc("POST /api/sources/{id}/test", s.auth(s.handleSourceTest))
 	s.mux.HandleFunc("POST /api/login", s.handleLogin)
 	s.mux.HandleFunc("POST /api/logout", s.handleLogout)
 	s.mux.HandleFunc("POST /api/check", s.auth(s.handleCheck))
@@ -402,6 +411,7 @@ type sourceInfo struct {
 	// angelegte Listen, die sich dort ändern lassen.
 	List    *sources.ListStatus `json:"list,omitempty"`
 	WebList bool                `json:"web_list,omitempty"`
+	Health  engine.Health       `json:"health"`
 }
 
 func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
@@ -418,7 +428,8 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		for _, c := range s.eng.Sources() {
 			info := sourceInfo{ID: c.Source.ID, Name: c.Source.Name, KeyName: c.Source.KeyName,
 				Configured: c.Source.KeyName == "" || c.Key != "", Types: c.Source.Types, Limit: c.Source.Limit,
-				UsedToday: c.Limiter.UsedToday(), License: c.Source.License, Signup: c.Source.Signup, WebList: web[c.Source.ID]}
+				UsedToday: c.Limiter.UsedToday(), License: c.Source.License, Signup: c.Source.Signup, WebList: web[c.Source.ID],
+				Health: s.eng.SourceHealth(c)}
 			if c.Source.ListStatus != nil {
 				st := c.Source.ListStatus()
 				info.List = &st
@@ -426,6 +437,11 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 			list = append(list, info)
 		}
 		out["sources"] = list
+		disabled := s.opt.Disabled
+		if disabled == nil {
+			disabled = []DisabledSource{}
+		}
+		out["disabled_sources"] = disabled
 		out["editable"] = s.opt.Credentials != nil
 		if s.opt.Credentials != nil {
 			out["web_keys"] = s.opt.Credentials.webKeys()
