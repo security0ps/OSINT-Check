@@ -26,7 +26,7 @@ import (
 	"osint-check/internal/sources"
 )
 
-var version = "1.6.0"
+var version = "1.7.0"
 
 // commit wird beim Docker-Build gesetzt (ARG COMMIT), sonst bleibt er leer.
 var commit = ""

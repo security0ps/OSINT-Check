@@ -33,6 +33,9 @@ func (s *Server) handleSourceTest(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, engine.ErrTestRunning):
 		writeError(w, http.StatusConflict, "test_running", err.Error())
 		return
+	case errors.Is(err, engine.ErrTestTooSoon):
+		writeError(w, http.StatusTooManyRequests, "test_too_soon", err.Error())
+		return
 	case errors.Is(err, engine.ErrDailyLimit):
 		writeError(w, http.StatusTooManyRequests, "test_daily_limit", "Tageslimit der Quelle erreicht, der Test wurde nicht ausgeführt")
 		return

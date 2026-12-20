@@ -14,6 +14,10 @@ import (
 // veraltet und beginnt nach einem Neustart oder einer Key-Änderung neu.
 const StaleAfter = 30 * time.Minute
 
+// testGap ist der Mindestabstand zwischen zwei Tests derselben Quelle. Er
+// bremst auch Quellen ohne eigenes Limit, etwa eigene Listen.
+const testGap = 10 * time.Second
+
 // Statuswerte einer Quelle.
 const (
 	HealthOK            = "operational"
@@ -37,6 +41,7 @@ var (
 	ErrNoTest        = errors.New("Für diese Quelle gibt es keinen Verbindungstest")
 	ErrNotConfigured = errors.New("Ohne API-Key ist kein Verbindungstest möglich")
 	ErrTestRunning   = errors.New("Für diese Quelle läuft bereits ein Verbindungstest")
+	ErrTestTooSoon   = errors.New("Bitte einige Sekunden warten, bevor du diese Quelle erneut testest")
 )
 
 // Health ist der Status einer Quelle für die Oberfläche. Er enthält nur
@@ -198,7 +203,12 @@ func (e *Engine) TestSource(ctx context.Context, id string) error {
 		e.hmu.Unlock()
 		return ErrTestRunning
 	}
+	if last, ok := e.lastTest[id]; ok && time.Since(last) < testGap {
+		e.hmu.Unlock()
+		return ErrTestTooSoon
+	}
 	e.testing[id] = true
+	e.lastTest[id] = time.Now()
 	e.hmu.Unlock()
 	defer func() {
 		e.hmu.Lock()

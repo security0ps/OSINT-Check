@@ -94,9 +94,10 @@ type Engine struct {
 	// außerhalb der Sperre zerlegt werden.
 	admitting int
 	// hmu schützt den Quellenstatus und laufende Verbindungstests.
-	hmu     sync.Mutex
-	health  map[string]sources.Fetch
-	testing map[string]bool
+	hmu      sync.Mutex
+	health   map[string]sources.Fetch
+	testing  map[string]bool
+	lastTest map[string]time.Time
 }
 
 type cacheEntry struct {
@@ -108,7 +109,7 @@ type cacheEntry struct {
 func New(client *sources.Client, cfgs []*SourceConfig, parse ioc.Options) *Engine {
 	parse.MaxItems = MaxIndicators
 	return &Engine{client: client, sources: cfgs, cache: map[string]cacheEntry{}, jobs: map[string]*Job{}, parse: parse,
-		health: map[string]sources.Fetch{}, testing: map[string]bool{}}
+		health: map[string]sources.Fetch{}, testing: map[string]bool{}, lastTest: map[string]time.Time{}}
 }
 
 // Sources liefert eine Kopie der aktiven Quellen.

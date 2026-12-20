@@ -198,6 +198,7 @@ const language = (() => {
     "test_unavailable": "No connection test is available for this source",
     "test_not_configured": "A connection test needs an API key",
     "test_running": "A connection test is already running for this source",
+    "test_too_soon": "Please wait a few seconds before testing this source again",
     "test_daily_limit": "Daily limit of the source reached, the test was not run",
     "test_timeout": "The test was stopped after 30 seconds"
   };

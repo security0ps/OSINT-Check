@@ -121,10 +121,17 @@ func TestSourceTestRules(t *testing.T) {
 	if h := healthOfSource(e, "s"); h.Status != HealthAuthFailed || !h.Testable {
 		t.Fatalf("Status nach Test: %+v", h)
 	}
+	// Mindestabstand zwischen zwei Tests.
+	if err := e.TestSource(context.Background(), "s"); !errors.Is(err, ErrTestTooSoon) || calls.Load() != 1 {
+		t.Fatalf("zu schnell: %v", err)
+	}
+	clearGap := func() { e.hmu.Lock(); clear(e.lastTest); e.hmu.Unlock() }
+	clearGap()
 	// Das Tageslimit gilt auch für Tests: zweiter Test geht, dritter nicht.
 	if err := e.TestSource(context.Background(), "s"); !errors.Is(err, sources.ErrUnauthorized) {
 		t.Fatalf("zweiter Test: %v", err)
 	}
+	clearGap()
 	if err := e.TestSource(context.Background(), "s"); !errors.Is(err, ErrDailyLimit) || calls.Load() != 2 {
 		t.Fatalf("Tageslimit: %v, %d Anfragen", err, calls.Load())
 	}

@@ -13,7 +13,7 @@ Investigate suspicious emails, links and files in a self-hosted web app. Compare
 - **Indicators** — Check up to 100 URLs, domains, IP addresses or hashes at once, including defanged values.
 - **Internal data** — Match indicators against your own lists, including [MISP exports](#own-lists-eg-misp-exports).
 
-The interface supports English and German. Export results as CSV, JSON or a Markdown report.
+The interface supports English and German. Export results as CSV, JSON, a Markdown report or a printable PDF report.
 
 ## How to read a verdict
 
@@ -35,7 +35,7 @@ Development uses Claude by Anthropic and Codex by OpenAI for implementation, rev
 
 1. Follow the [installation guide](INSTALL.md) to set up Docker Compose, Caddy and your team password. Restrict access to your network or VPN.
 2. Review [provider terms and quotas](#licenses-of-the-free-plans) before using the tool at work. Add API keys under **Sources**.
-3. Configure `internal_domains` and review [what leaves your network](#what-goes-where). Some equivalent Unicode spellings can bypass domain exclusions. Do not rely on filtering alone to protect confidential URLs.
+3. Configure `internal_domains` and review [what leaves your network](#what-goes-where). Look-alike domains from other scripts are not treated as internal. Do not rely on filtering alone to protect confidential URLs.
 
 **Files and emails follow different paths.** Standalone files stay in the browser. The full `.eml` goes to your own server for in-memory analysis. External providers can receive extracted indicators. Sender verification also uses DNS by default.
 
@@ -49,6 +49,18 @@ Development uses Claude by Anthropic and Codex by OpenAI for implementation, rev
 | Your own intelligence | Local lists such as MISP exports |
 
 The sources used for each check depend on the indicator type and your configuration.
+
+<details>
+<summary>Source status and connection test</summary>
+
+**Sources** shows a status for every source, always as text and colour: Operational (green); Rate limited, Timeout, Service error or Stale (yellow); Authentication failed, Connection failed, TLS certificate error, DNS resolution failed or Invalid response (red); Not configured, Not tested or Disabled (grey). Below it you see the cause, the time of the last request and of the last success, and the requests used today against the daily limit.
+
+- The status comes only from real answers of the service. Results from the one-hour cache do not count. It is kept in memory, is marked as stale after 30 minutes and starts again after a restart or a key change.
+- Own lists and the Feodo Tracker show their last download. RDAP shows the IANA directory and every registry server separately.
+- The cause tells an invalid key (HTTP 401) from missing permissions (HTTP 403), and also identifies rate limits, untrusted TLS certificates, DNS failures, proxy errors, timeouts, unreachable services and malformed answers. Messages name only the service's host name, never a proxy address, path or key. Certificate verification is never switched off; with HTTPS inspection, mount the company CA as described under [Operation](#operation).
+- **Test connection** sends one request with a fixed test value, never one of your values. It counts against the source's limits and quota, never runs twice at the same time and is not retried. If the daily limit is reached, the test is not run and the interface says so. For own lists and the Feodo Tracker, the test downloads the list again; for RDAP, it loads the IANA directory.
+
+</details>
 
 ## Licenses of the free plans
 
@@ -254,7 +266,8 @@ The email is sent to the OSINT-Check server, parsed in memory and discarded. Not
 
 - Sender, Reply-To, Return-Path, date and the delivering mail server
 - **Sender confirmed or not (own check):** OSINT-Check verifies the DKIM signatures of the email itself and fetches the signing key and the DMARC record of the sender domain via DNS. The sender (`From`) counts as confirmed if a valid signature comes from the same domain, or from the same organizational domain unless the DMARC record requires an exact match (`adkim=s`). If the domain publishes `p=reject` or `p=quarantine` and the sender is not confirmed, this is shown as a strong warning. A signature can also fail because the email was modified on the way (forwarding, disclaimers, mailing lists) or because the key was replaced since. SPF is not verified by OSINT-Check itself: it would need the IP your mail server saw at delivery, and it only covers the technical sender (Return-Path), not the visible one. At most 5 signatures with at most 200 signed header fields each are checked, every DNS lookup has a 4-second limit and the check uses a 10-second context deadline (not a hard CPU execution limit). An email with more than one `From` header or several addresses in it is never confirmed and gets a warning, because the signature may cover a different sender than the one shown. The headers are read with the same code as the signature check; if they cannot be read completely and unambiguously, the sender is never confirmed either. If the DMARC record cannot be retrieved, only a signature of exactly the sender domain confirms the sender. To switch it off (no DNS lookups to the sender's domain), set `"mail_dkim": false` in `config.json`
-- SPF, DKIM and DMARC as stated by the receiving mail server in the topmost `Authentication-Results` header, with the server that added it (authserv-id) and the header itself. **These results are taken over, not recalculated.** The results are only reliable if the topmost header was added by your own mail server, for example when the email was saved from your own mailbox. Older headers could be forged by the sender and are never used, even if the topmost one says `none`. Comments, quoted values and escape characters in the header are parsed according to RFC 8601, so text inside them is never read as a result. Without `Authentication-Results`, the topmost `Received-SPF` header is shown instead
+- **Emails saved from Outlook or Exchange:** Exchange does not keep the original email, so the text of a saved email often differs from what was signed. If a signature of the sender domain is valid for the headers and only the text changed, the sender shows **cannot be verified** instead of a forgery warning. A signature copied onto other headers, or a changed sender, still counts as not confirmed
+- SPF, DKIM and DMARC as stated by the receiving mail server in the topmost `Authentication-Results` header, with the server that added it (authserv-id) and the header itself. Microsoft's header without an authserv-id is read too, including `compauth`, Microsoft's overall assessment at delivery. **These results are taken over, not recalculated.** The results are only reliable if the topmost header was added by your own mail server, for example when the email was saved from your own mailbox. Older headers could be forged by the sender and are never used, even if the topmost one says `none`. Comments, quoted values and escape characters in the header are parsed according to RFC 8601, so text inside them is never read as a result. Without `Authentication-Results`, the topmost `Received-SPF` header is shown instead
 - Links from the text, the HTML (including hidden targets behind link text, forms and meta refreshes), HTML attachments and forwarded emails. Punctuation directly after a URL in plain text (such as `.`, `!` or an unmatched `)`) is not treated as part of the URL; the email card shows what was cut off
 - Attachments with name, type, size and SHA-256, including attachments of forwarded emails
 
@@ -272,6 +285,8 @@ Full URLs in emails often contain personal data: unsubscribe links with the reci
 
 **Limits:** at most 25 MB per email, 300 MIME parts, 10 levels of nesting, 3 forwarded emails inside each other, 50 MB of decoded content and 500 different links. At most two emails are analyzed at the same time. When a limit is reached, the email card says so. At most 100 values are checked at once; values above the limit are listed under the results as not checked. **Also check selected URLs** checks only the newly ticked URLs (at most 100) and adds them to the same results; earlier findings stay.
 
+The **Print / PDF** report uses the browser's print dialog ("Save as PDF"). It always shows values defanged, replaces query values and fragments of URLs with `…` and shortens email addresses to their first character and domain; hashes, IPs, domains and paths stay complete. It contains no links, loads nothing from outside and does not include the email text. It keeps the receiving server's `Authentication-Results` apart from OSINT-Check's own DKIM check. Page numbers depend on the browser (Chromium prints them).
+
 All exports state whether the check is complete, incomplete (values above the limit, unrecognized values, errors or quota limits), cancelled or still running, and for each value how it was selected (input, automatic, selected or deferred). Values that were not checked are listed too. The report and the JSON export also include the email summary (also without a check, e.g. if the email has no checkable values) and the origin of each value. The CSV export has one row per value and source with the columns "File / origin" and "Selection", rows for values that were not checked and a last row with the state, but no email summary. File names from local hashing belong to one check only and are never carried over to a later check of the same hash. Exports with full URLs can contain personal data; treat them accordingly. In the report, all text from the email or from services is escaped, so it cannot create links, images or HTML.
 
 </details>
@@ -286,7 +301,7 @@ After signing in, the footer shows the running version and links to this reposit
 
 - **Files:** only the SHA-256 hash leaves the browser. File name and content stay local.
 - **Emails:** the email goes to the OSINT-Check server, not to the services. Only the selected indicators are sent on: domains, IPs and hashes, full URLs only if you tick them. Subject, text and recipients are never sent. For the DKIM check, the server asks DNS for the signing key and DMARC record of the sender domain; whoever runs that domain's DNS can see that a lookup happened (switch off with `"mail_dkim": false`).
-- **Internal values:** private IPs, host names such as `.local` or `.corp` and all domains from `internal_domains` are excluded from external services when recognized as internal. Only your own lists check recognized internal values. See the Unicode limitation below. Host names with invisible characters or disguised letters (full-width, ligatures, mathematical letters and similar) are never sent either, because browsers and DNS resolvers map them to normal letters (`intranet.fir\u00adma.de` becomes `intranet.firma.de`); in emails such links get a warning.
+- **Internal values:** private IPs, host names such as `.local` or `.corp` and all domains from `internal_domains` are excluded from external services. Only your own lists check internal values. Host names are normalized according to Unicode UTS 46 (IDNA2008) before the comparison, so full-width letters, ligatures, mathematical letters, invisible characters, other Unicode dots and both spellings of `ß` count as the internal domain they stand for (`intranet.fir\u00adma.de` is `intranet.firma.de`). In emails, links with such characters get a warning. Look-alike letters from other scripts (homoglyphs such as a Cyrillic `і`) form a different domain and are not excluded.
 - **Everything else:** the value is sent to the services and is probably logged there. URLs from emails often contain tokens or addresses; the tool warns about typical parameters but still sends the URL if you select it for checking.
 - **New scans:** automatic lookups query existing data without starting scans or uploading files to providers. Unknown files therefore stay "No finding".
 
@@ -323,10 +338,9 @@ The abuse.ch services together count as one vote. A domain registered less than 
 
 ## Known limitations
 
-- Internal-domain filtering does not fully normalize all equivalent Unicode domain spellings. Some variants may bypass the exclusion and be sent to configured external services, including a URL path and query when a full URL is checked. This is a known limitation; do not rely on this filter as the sole protection for confidential URLs.
-
-- The integrations are tested with responses based on the documentation, not yet against the real services. When first using the tool, check every source once with a known value.
-- Daily counters are kept in memory and start at 0 after a restart.
+- Internal-domain filtering recognizes equivalent Unicode spellings, but not homoglyphs: a domain with look-alike letters from another script (for example a Cyrillic `і`) is a different domain and is sent to external services. Do not rely on this filter as the sole protection for confidential URLs.
+- The integrations are tested with simulated responses based on the current documentation, including empty, truncated and foreign answers and HTTP errors, not against the real services. After installing or updating, run **Test connection** once for every source under **Sources**.
+- Daily counters and the source status are kept in memory and start again after a restart.
 - With 4 requests per minute, 100 values take about 25 minutes at VirusTotal. The interface must stay open; abandoned checks end after 3 minutes.
 - In company networks, set `HTTPS_PROXY` and `NO_PROXY` in the service environment if needed.
 - Domain age: not every TLD publishes the registration date via RDAP; it then shows "not published". `data.iana.org` and the registries' RDAP servers must be reachable.
@@ -335,5 +349,5 @@ The abuse.ch services together count as one vote. A domain registered less than 
 
 ## Third-party code
 
-- `golang.org/x/net` (HTML parser and public suffix list), vendored in `vendor/`, BSD license
+- `golang.org/x/net` (HTML parser, public suffix list and IDNA) and `golang.org/x/text` (Unicode tables required by IDNA), vendored in `vendor/`, BSD license
 - `internal/thirdparty/msgauth`: the `dkim` and `dmarc` packages of [go-msgauth](https://github.com/emersion/go-msgauth) v0.7.1, MIT license; see the README there for the local modifications

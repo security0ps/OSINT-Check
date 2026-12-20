@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.7.0
+
+### Added
+
+- Show a status for every source under **Sources**: operational, rate limited, authentication failed, connection failed, TLS certificate error, DNS resolution failed, timeout, service error, invalid response, not configured, not tested, stale or disabled, with the cause, the last request, the last success and the daily quota.
+- Add a user-initiated **Test connection** button per source. It sends one request with a fixed test value, respects the source limits, never runs twice in parallel and is not retried.
+- Add a **Print / PDF** report with header, executive summary, email analysis, detailed findings and a disclaimer. Values are defanged, query values are masked and email addresses are shortened.
+- Read Microsoft `Authentication-Results` headers without an authserv-id and show `compauth`.
+- Report the number of independent source groups with findings and of conflicting groups in each assessment.
+
+### Changed
+
+- Normalize host names according to Unicode UTS 46 (IDNA2008) with `golang.org/x/net/idna`. Equivalent spellings of internal domains are now recognized as internal instead of being rejected.
+- Emails saved from Outlook or Exchange whose text changed after a valid header signature show "cannot be verified" instead of a forgery warning.
+- The Markdown export button is now labelled "Markdown".
+
+### Security improvements
+
+- Treat empty, incomplete, malformed or foreign answers from urlscan.io, AlienVault OTX, CIRCL hashlookup, MalwareBazaar, URLhaus, RDAP and Feodo Tracker as errors of the source, never as "no finding" or "known file".
+- Distinguish invalid keys (HTTP 401) from missing permissions (HTTP 403) and classify DNS, proxy, TLS, timeout and connection errors. Messages contain only the service host name, never a proxy address, path or key.
+- Add simulated tests for malformed answers and HTTP 401, 403, 429 and 5xx on every remote source.
+
+### Known limitations
+
+- Homoglyphs (look-alike letters from other scripts) form different domains and are not excluded as internal.
+- The integrations are tested with simulated responses, not against the real services. Run **Test connection** once per source after updating.
+- The PDF report was tested in Chromium. Page numbers depend on browser support for CSS page margin boxes.
+
+### Updating
+
+Follow [the update instructions](INSTALL.md#updating-to-a-new-version). No configuration changes are needed. Existing passwords, API keys, lists, configuration and Docker volumes are retained; users are signed out during the restart.
+
 ## 1.6.0
 
 ### Added
