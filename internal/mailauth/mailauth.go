@@ -46,6 +46,9 @@ type Signature struct {
 	Result  string `json:"result"` // pass, fail, temperror, permerror
 	Detail  string `json:"detail,omitempty"`
 	Aligned bool   `json:"aligned"` // Domain passt zur From-Domain (laut DMARC-Regel)
+	// BodyChanged: Kopfzeilen gültig signiert, nur der Text passt nicht mehr
+	// (typisch für aus Outlook/Exchange gespeicherte oder umgeschriebene Mails).
+	BodyChanged bool `json:"body_changed,omitempty"`
 }
 
 // Result ist das Ergebnis der eigenen Prüfung.
@@ -65,6 +68,12 @@ type Result struct {
 	// HeaderError: Der Kopf ist nicht vollständig und eindeutig lesbar.
 	// Dann ist ebenfalls unklar, welcher Absender signiert ist; nie "bestätigt".
 	HeaderError string `json:"header_error,omitempty"`
+	// BodyChanged: Der Absender ist nicht prüfbar, weil der Text nach der
+	// Signatur verändert wurde; die Kopfzeilen sind gültig signiert.
+	BodyChanged bool `json:"body_changed,omitempty"`
+	// Exchange: Die Datei stammt aus Exchange/Outlook (X-MS-Exchange-Header).
+	// Outlook speichert Mails nicht im Original, der Text passt dann fast nie.
+	Exchange bool `json:"exchange,omitempty"`
 }
 
 // Lookup fragt TXT-Einträge ab. In Tests wird sie ersetzt, im Betrieb ist es
@@ -133,6 +142,8 @@ func Check(ctx context.Context, data []byte, fromDomain string, lookup Lookup) *
 			s.Result, s.Detail, temp = "temperror", "Schlüssel nicht abrufbar (DNS)", true
 		case dkim.IsPermFail(v.Err):
 			s.Result, s.Detail = "permerror", short(v.Err)
+		case dkim.IsBodyChanged(v.Err):
+			s.Result, s.Detail, s.BodyChanged = "fail", "Text nach der Signatur verändert, Kopfzeilen gültig signiert", true
 		default:
 			s.Result, s.Detail = "fail", short(v.Err)
 		}
@@ -142,7 +153,13 @@ func Check(ctx context.Context, data []byte, fromDomain string, lookup Lookup) *
 		}
 		r.DKIM = append(r.DKIM, s)
 	}
-	r.MultipleFrom, r.HeaderError = checkFrom(data)
+	r.MultipleFrom, r.HeaderError, r.Exchange = checkFrom(data)
+	bodyChanged := false
+	for _, s := range r.DKIM {
+		if s.BodyChanged && s.Aligned {
+			bodyChanged = true
+		}
+	}
 
 	switch {
 	case from == "":
@@ -150,6 +167,11 @@ func Check(ctx context.Context, data []byte, fromDomain string, lookup Lookup) *
 		r.Sender = SenderNotConfirmed
 	case confirmed(r.DKIM):
 		r.Sender = SenderConfirmed
+	case bodyChanged:
+		// Nur der Text weicht ab, die Kopfzeilen samt From sind gültig
+		// signiert: keine Bestätigung (der Text kann ausgetauscht sein), aber
+		// auch kein Fälschungsverdacht.
+		r.BodyChanged = true
 	case temp, relaxedOnly:
 		// Ein Schlüssel oder der DMARC-Eintrag war nicht abrufbar; die
 		// Signatur könnte gültig bzw. passend sein.
@@ -164,19 +186,22 @@ func Check(ctx context.Context, data []byte, fromDomain string, lookup Lookup) *
 // ein From-Feld mit einer Adresse; die Signatur bezieht sich auf das unterste,
 // angezeigt wird meist das oberste. Ist der Kopf nicht vollständig und
 // eindeutig lesbar, wird das gemeldet und der Absender nie bestätigt.
-func checkFrom(data []byte) (multiple bool, headerErr string) {
+func checkFrom(data []byte) (multiple bool, headerErr string, exchange bool) {
 	fields, ok, err := dkim.HeaderFields(bytes.NewReader(data))
 	if err != nil || !ok {
-		return false, "Kopfzeilen nicht eindeutig lesbar"
+		return false, "Kopfzeilen nicht eindeutig lesbar", false
 	}
 	var froms []string
 	for _, f := range fields {
 		if f[0] == "from" {
 			froms = append(froms, f[1])
 		}
+		if strings.HasPrefix(f[0], "x-ms-exchange-") {
+			exchange = true
+		}
 	}
 	if len(froms) > 1 {
-		return true, ""
+		return true, "", exchange
 	}
 	// Mehrere Adressen in einem From-Feld. Umgebrochene Zeilen erst
 	// zusammenfügen (RFC 5322, 2.2.3); ist das Feld nicht lesbar, ist auch
@@ -185,13 +210,13 @@ func checkFrom(data []byte) (multiple bool, headerErr string) {
 		v := strings.NewReplacer("\r\n", "", "\n", "").Replace(froms[0])
 		list, err := (&mail.AddressParser{WordDecoder: &mime.WordDecoder{}}).ParseList(v)
 		if err != nil {
-			return false, "Absender-Kopfzeile nicht lesbar"
+			return false, "Absender-Kopfzeile nicht lesbar", exchange
 		}
 		if len(list) > 1 {
-			return true, ""
+			return true, "", exchange
 		}
 	}
-	return false, ""
+	return false, "", exchange
 }
 
 func confirmed(sigs []Signature) bool {

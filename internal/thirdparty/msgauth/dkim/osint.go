@@ -26,3 +26,17 @@ func HeaderFields(r io.Reader) (fields [][2]string, ok bool, err error) {
 	}
 	return fields, ok, err
 }
+
+// bodyChangedError: Die Kopfzeilen sind gültig signiert, aber der Text passt
+// nicht mehr zur Signatur (z. B. nach der Zustellung verändert). Weiterhin
+// ein Fehler, keine Bestätigung.
+type bodyChangedError string
+
+func (err bodyChangedError) Error() string { return "dkim: " + string(err) }
+
+// IsBodyChanged meldet, ob nur der Text nicht zur Signatur passt, die
+// Kopfzeilen aber gültig signiert sind.
+func IsBodyChanged(err error) bool {
+	_, ok := err.(bodyChangedError)
+	return ok
+}

@@ -285,3 +285,26 @@ func TestObfuscatedLinkWarning(t *testing.T) {
 		t.Error("normaler Link fehlt")
 	}
 }
+
+// 1.7.0: Exchange Online schreibt Authentication-Results ohne authserv-id.
+// Das SPF-Ergebnis ging verloren und "spf=pass" erschien als Server.
+func TestAuthResultsMicrosoft(t *testing.T) {
+	for _, c := range []struct {
+		h, id, spf, dkim, dmarc, comp string
+	}{
+		{"spf=pass (sender IP is 54.240.4.12) smtp.mailfrom=bounces.amazon.de; dkim=pass (signature was verified) header.d=amazon.de;dkim=pass (signature was verified) header.d=amazonses.com;dmarc=pass action=none header.from=amazon.de;compauth=pass reason=100", "", "pass", "pass", "pass", "pass"},
+		{"spf=fail (sender IP is 203.0.113.9) smtp.mailfrom=evil.example; dkim=none (message not signed) header.d=none;dmarc=fail action=quarantine header.from=bank.example;compauth=fail reason=000", "", "fail", "none", "fail", "fail"},
+		{"spf = softfail smtp.mailfrom=x.example; compauth=softpass reason=201", "", "softfail", "", "", "softpass"},
+		{"mx.firma.de; spf=pass; compauth=pass", "mx.firma.de", "pass", "", "", "pass"},
+		{"mx.firma.de 1; dkim=pass", "mx.firma.de", "", "pass", "", ""},
+	} {
+		id, r := parseAuthResults(c.h)
+		if id != c.id || r["spf"] != c.spf || r["dkim"] != c.dkim || r["dmarc"] != c.dmarc || r["compauth"] != c.comp {
+			t.Errorf("%s\n -> id=%q %v", c.h, id, r)
+		}
+	}
+	rep := parseStr(t, "Authentication-Results: spf=pass (sender IP is 54.240.4.12) smtp.mailfrom=amazon.de; dkim=pass header.d=amazon.de;dmarc=pass action=none header.from=amazon.de;compauth=pass reason=100\nFrom: a@amazon.de\nSubject: x\n\nhi\n")
+	if rep.Auth.SPF != "pass" || rep.Auth.CompAuth != "pass" || rep.Auth.AuthservID != "" || rep.SenderIP != "54.240.4.12" {
+		t.Errorf("Bericht: %+v ip=%s", rep.Auth, rep.SenderIP)
+	}
+}

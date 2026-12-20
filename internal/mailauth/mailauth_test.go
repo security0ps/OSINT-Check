@@ -83,10 +83,10 @@ func TestCheck(t *testing.T) {
 				}
 				return ""
 			}},
-		{"Text verändert", strings.Replace(signedBank, "bitte zahlen", "bitte sofort zahlen", 1), fakeDNS{"s1._domainkey.bank.example": k.txt}, SenderNotConfirmed,
+		{"Text verändert", strings.Replace(signedBank, "bitte zahlen", "bitte sofort zahlen", 1), fakeDNS{"s1._domainkey.bank.example": k.txt}, SenderUnknown,
 			func(r *Result) string {
-				if r.DKIM[0].Result != "fail" {
-					return "erwartet fail"
+				if r.DKIM[0].Result != "fail" || !r.DKIM[0].BodyChanged || !r.BodyChanged {
+					return "erwartet fail mit body_changed"
 				}
 				return ""
 			}},

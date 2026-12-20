@@ -785,8 +785,9 @@
 
   function authNote(a) {
     const by = a.authserv_id ? t(` ${a.authserv_id}`, ` ${a.authserv_id}`) : '';
+    const comp = a.compauth ? t(' compauth ist die Gesamtbewertung von Microsoft beim Empfang, auch für Domains ohne DMARC.', ' compauth is Microsoft\'s overall assessment at delivery, also for domains without DMARC.') : '';
     return t(`SPF, DKIM und DMARC laut empfangendem Mailserver${by} (${a.source}). Das ist das Ergebnis beim Empfang, OSINT-Check übernimmt es nur. Belastbar, wenn der Header von deinem eigenen Mailserver stammt; eine Mail kann so einen Header auch gefälscht mitbringen.`,
-      `SPF, DKIM and DMARC according to the receiving mail server${by} (${a.source}). This is the result at delivery; OSINT-Check only takes it over. Reliable if the header was added by your own mail server; an email can also bring such a header forged.`);
+      `SPF, DKIM and DMARC according to the receiving mail server${by} (${a.source}). This is the result at delivery; OSINT-Check only takes it over. Reliable if the header was added by your own mail server; an email can also bring such a header forged.`) + comp;
   }
 
   // Eigene DKIM-/DMARC-Prüfung von OSINT-Check (Server prüft Signatur per DNS).
@@ -814,6 +815,15 @@
           + (strong ? t(`. ${d} verlangt laut DMARC (${v.policy}), dass Mails bestätigt sind.`, `. According to DMARC (${v.policy}), ${d} requires confirmed emails.`) : '.'),
       };
     }
+    if (v.body_changed) {
+      // Kopfzeilen gültig signiert, nur der Text passt nicht: keine Fälschung,
+      // aber auch keine Bestätigung (der Text könnte ausgetauscht sein).
+      const sig = v.dkim.find((x) => x.body_changed && x.aligned);
+      const why = v.exchange
+        ? t(' Die Datei stammt aus Outlook bzw. Exchange. Outlook speichert Mails nicht im Original, deshalb passt der Text fast nie. Maßgeblich ist das Ergebnis deines Mailservers.', ' The file comes from Outlook or Exchange. Outlook does not keep the original email, so the text almost never matches. The result of your mail server is what counts.')
+        : t(' Mögliche Gründe: Link-Umschreibung oder Hinweis-Banner des Mailservers, Weiterleitung oder nicht im Original gespeichert.', ' Possible reasons: link rewriting or a warning banner added by the mail server, forwarding, or not saved as the original.');
+      return { level: 'neutral', text: t(`Absender ${d}: nicht prüfbar. Die Kopfzeilen sind gültig von ${sig.domain} signiert, der Text wurde danach verändert.`, `Sender ${d}: cannot be verified. The headers are validly signed by ${sig.domain}, the text was changed afterwards.`) + why };
+    }
     if (v.policy_error === 'DMARC-Eintrag nicht abrufbar' && v.dkim.some((x) => x.result === 'pass')) {
       return { level: 'neutral', text: t(`Absender ${d}: keine Aussage. Die Signatur passt nur zur Organisationsdomain, und der DMARC-Eintrag, der das erlauben würde, war nicht abrufbar.`, `Sender ${d}: no result. The signature only matches the organizational domain, and the DMARC record that would allow this was not available.`) };
     }
@@ -822,13 +832,14 @@
 
   function renderVerify(head, v) {
     const sum = verifySummary(v);
-    const pill = { ok: t('Absender bestätigt', 'Sender confirmed'), bad: t('Absender nicht bestätigt', 'Sender not confirmed'), warn: t('Absender nicht bestätigt', 'Sender not confirmed'), neutral: t('Absender: keine Aussage', 'Sender: no result') }[sum.level];
+    const pill = v.body_changed ? t('Absender: nicht prüfbar', 'Sender: cannot be verified')
+      : { ok: t('Absender bestätigt', 'Sender confirmed'), bad: t('Absender nicht bestätigt', 'Sender not confirmed'), warn: t('Absender nicht bestätigt', 'Sender not confirmed'), neutral: t('Absender: keine Aussage', 'Sender: no result') }[sum.level];
     head.pill(pill, sum.level);
     const box = el('div', 'mail-verify');
     box.dataset.level = sum.level;
     box.append(el('p', 'mail-verify-main', sum.text));
     const ul = el('ul', 'hint small');
-    v.dkim.forEach((x) => ul.append(el('li', '', `DKIM ${x.domain}: ${label(SIG_RESULTS, x.result)}${x.result === 'pass' ? (x.aligned ? t(', passt zum Absender', ', matches the sender') : t(', passt nicht zum Absender', ', does not match the sender')) : ''}${x.detail ? ` (${x.detail})` : ''}`)));
+    v.dkim.forEach((x) => ul.append(el('li', '', x.body_changed ? `DKIM ${x.domain}: ${t('Kopfzeilen gültig, Text verändert', 'headers valid, text changed')}` : `DKIM ${x.domain}: ${label(SIG_RESULTS, x.result)}${x.result === 'pass' ? (x.aligned ? t(', passt zum Absender', ', matches the sender') : t(', passt nicht zum Absender', ', does not match the sender')) : ''}${x.detail ? ` (${x.detail})` : ''}`)));
     if (v.more_signatures) ul.append(el('li', '', t('Weitere Signaturen nicht geprüft', 'Further signatures not checked')));
     ul.append(el('li', '', v.policy ? `DMARC ${v.policy_domain}: p=${v.policy}, ${t('Abgleich', 'alignment')} ${v.alignment}` : `DMARC: ${message(v.policy_error || 'Kein DMARC-Eintrag')}`));
     box.append(ul);
@@ -851,7 +862,7 @@
     const head = mailSection(card, 'head', t('Kopfdaten', 'Headers'), true);
     if (m.verify) renderVerify(head, m.verify);
     if (m.auth.found) {
-      [['SPF', m.auth.spf], ['DKIM', m.auth.dkim], ['DMARC', m.auth.dmarc]].forEach(([name, res]) => {
+      [['SPF', m.auth.spf], ['DKIM', m.auth.dkim], ['DMARC', m.auth.dmarc], ...(m.auth.compauth ? [['compauth', m.auth.compauth]] : [])].forEach(([name, res]) => {
         head.pill(`${name}: ${authLabel(res)}`, AUTH_OK.has(res) ? 'ok' : AUTH_BAD.has(res) ? 'bad' : 'neutral');
       });
       head.pill(t('laut Mailserver', 'per mail server'), 'neutral');
@@ -1359,7 +1370,7 @@
     if (m.return_path) out.push(`- **Return-Path:** ${mdCode(m.return_path)}`);
     if (m.date) out.push(`- **${t('Datum', 'Date')}:** ${mdCode(m.date)}`);
     if (m.sender_ip) out.push(`- **${t('Einliefernder Server', 'Delivering server')}:** ${mdCode(m.sender_ip)} (${mdText(m.sender_ip_source)})`);
-    out.push(`- **SPF / DKIM / DMARC:** ${m.auth.found ? [m.auth.spf, m.auth.dkim, m.auth.dmarc].map((x) => mdText(authLabel(x))).join(' / ') : t('keine Angaben', 'not present')}`);
+    out.push(`- **SPF / DKIM / DMARC:** ${m.auth.found ? [m.auth.spf, m.auth.dkim, m.auth.dmarc].map((x) => mdText(authLabel(x))).join(' / ') : t('keine Angaben', 'not present')}${m.auth.compauth ? ` · compauth: ${mdText(m.auth.compauth)}` : ''}`);
     if (m.auth.found) out.push(`- ${mdText(authNote({ ...m.auth, authserv_id: '' }))}${m.auth.authserv_id ? ` authserv-id: ${mdCode(m.auth.authserv_id)}` : ''}`);
     if (m.verify) {
       out.push(`- **${t('Eigene Prüfung (DKIM/DMARC)', 'Own check (DKIM/DMARC)')}:** ${mdText(verifySummary(m.verify).text)}`);

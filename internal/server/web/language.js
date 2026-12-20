@@ -135,6 +135,7 @@ const language = (() => {
     "Mehrere Adressen in der Absender-Kopfzeile (From)": "Several addresses in the sender header (From)",
     "Link mit unsichtbaren oder verfremdeten Zeichen in der Domain": "Link with invisible or disguised characters in the domain",
     "SPF fehlgeschlagen": "SPF failed",
+    "compauth fehlgeschlagen": "compauth failed",
     "DKIM fehlgeschlagen": "DKIM failed",
     "DMARC fehlgeschlagen": "DMARC failed",
     "Linktext zeigt eine andere Adresse als das tatsächliche Ziel": "Link text shows a different address than the actual target",

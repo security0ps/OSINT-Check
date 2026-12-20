@@ -52,7 +52,7 @@ func (err failError) Error() string {
 // isFail returns true if the error returned by Verify is a signature error.
 func isFail(err error) bool {
 	_, ok := err.(failError)
-	return ok
+	return ok || IsBodyChanged(err) // OSINT-Check
 }
 
 // ErrTooManySignatures is returned by Verify when the message exceeds the
@@ -385,9 +385,10 @@ func verify(h header, r io.Reader, sigField, sigValue string, options *VerifyOpt
 	if err := wc.Close(); err != nil {
 		return verif, err
 	}
-	if subtle.ConstantTimeCompare(hasher.Sum(nil), bodyHashed) != 1 {
-		return verif, failError("body hash did not verify")
-	}
+	// OSINT-Check: Bei falschem Body-Hash trotzdem die Kopfsignatur prüfen,
+	// um "Text nachträglich verändert" (Kopfzeilen echt signiert) von einer
+	// Fälschung zu unterscheiden. Das Ergebnis bleibt ein Fehler.
+	bodyChanged := subtle.ConstantTimeCompare(hasher.Sum(nil), bodyHashed) != 1
 
 	// Compute data hash
 	hasher.Reset()
@@ -416,7 +417,13 @@ func verify(h header, r io.Reader, sigField, sigValue string, options *VerifyOpt
 
 	// Check signature
 	if err := res.Verifier.Verify(hash, hashed, sig); err != nil {
+		if bodyChanged {
+			return verif, failError("body hash did not verify")
+		}
 		return verif, failError("signature did not verify: " + err.Error())
+	}
+	if bodyChanged {
+		return verif, bodyChangedError("body hash did not verify, header signature verified")
 	}
 
 	return verif, nil

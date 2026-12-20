@@ -26,5 +26,14 @@ Zusatz vom 2026-12-09: `dkim/osint.go` (nicht aus go-msgauth) stellt mit
 Prüfung auf doppelte From-Felder in `internal/mailauth` nutzt ihn, damit sie
 den Kopf genau so sieht wie die Signaturprüfung.
 
+Änderung vom 2026-12-18 (1.7.0), mit `OSINT-Check:` markiert:
+
+- `dkim/verify.go`: Passt der Body-Hash nicht, wird die Kopfsignatur
+  trotzdem geprüft. Ist sie gültig, kommt der Fehler `bodyChangedError`
+  („Text nach der Signatur verändert, Kopfzeilen gültig signiert“), sonst
+  wie bisher „body hash did not verify“. Beides bleibt ein Fehler, keine
+  Bestätigung. `isFail` erkennt den neuen Fehler.
+- `dkim/osint.go`: `IsBodyChanged`.
+
 Aktualisieren: neuen Tag von GitHub holen, die Dateien ersetzen, die
 Ersetzung oben wiederholen, Tests laufen lassen und Commit hier eintragen.

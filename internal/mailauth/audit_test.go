@@ -142,3 +142,50 @@ func TestFromCheckSameParserAsDKIM(t *testing.T) {
 		}
 	}
 }
+
+// 1.7.0: Passt nur der Text nicht mehr (z. B. aus Outlook gespeichert), die
+// Kopfzeilen sind aber gültig signiert, lautet das Ergebnis "keine Aussage,
+// Text verändert" statt "nicht bestätigt". Eine kopierte Signatur auf
+// fremden Kopfzeilen bleibt ein Fehler mit Warnung.
+func TestBodyChangedVersusForged(t *testing.T) {
+	k := newKey(t)
+	dns := fakeDNS{"s1._domainkey.bank.example": k.txt, "_dmarc.bank.example": "v=DMARC1; p=reject"}.lookup
+	signed := sign(t, msg, "bank.example", k)
+	sig := signed[:strings.Index(signed, "From:")] // nur der DKIM-Signature-Header
+	cases := []struct {
+		name, data  string
+		sender      string
+		bodyChanged bool
+	}{
+		{"nur Text verändert", strings.Replace(signed, "bitte zahlen.", "bitte jetzt hier zahlen: https://evil.example/", 1), SenderUnknown, true},
+		{"Zeilenumbrüche anders (Outlook)", strings.Replace(signed, "Hallo,\r\nbitte", "Hallo, bitte", 1), SenderUnknown, true},
+		{"Signatur auf fremde Mail kopiert", sig + strings.Replace(strings.Replace(msg, "Subject: Rechnung", "Subject: Konto gesperrt", 1), "bitte zahlen.", "Link: https://evil.example/", 1), SenderNotConfirmed, false},
+		{"Signatur kopiert, nur From-Name geändert", sig + strings.Replace(msg, "From: Bank <", "From: Bank Sicherheit <", 1), SenderNotConfirmed, false},
+		{"unverändert", signed, SenderConfirmed, false},
+	}
+	for _, c := range cases {
+		r := Check(context.Background(), []byte(c.data), "bank.example", dns)
+		if r.Sender != c.sender || r.BodyChanged != c.bodyChanged {
+			t.Errorf("%s: %s body_changed=%v (%+v)", c.name, r.Sender, r.BodyChanged, r.DKIM)
+		}
+	}
+	// Text verändert, aber Signatur einer fremden Domain: nicht bestätigt
+	other := sign(t, msg, "evil.example", k)
+	r := Check(context.Background(), []byte(strings.Replace(other, "bitte zahlen", "x", 1)), "bank.example", fakeDNS{"s1._domainkey.evil.example": k.txt}.lookup)
+	if r.Sender != SenderNotConfirmed || r.BodyChanged {
+		t.Errorf("fremde Domain, Text verändert: %+v", r)
+	}
+}
+
+func TestExchangeOrigin(t *testing.T) {
+	k := newKey(t)
+	dns := fakeDNS{"s1._domainkey.bank.example": k.txt}.lookup
+	signed := sign(t, msg, "bank.example", k)
+	r := Check(context.Background(), []byte("X-MS-Exchange-Organization-AuthAs: Anonymous\r\n"+signed), "bank.example", dns)
+	if !r.Exchange || r.Sender != SenderConfirmed {
+		t.Errorf("mit Exchange-Header: %+v", r)
+	}
+	if r := Check(context.Background(), []byte(signed), "bank.example", dns); r.Exchange {
+		t.Error("ohne Exchange-Header als Exchange erkannt")
+	}
+}

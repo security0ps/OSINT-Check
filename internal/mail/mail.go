@@ -67,10 +67,13 @@ var (
 // sind unbestätigte Angaben aus der Mail (Verified ist immer false). Nur wenn
 // der oberste Header vom eigenen Mailserver stammt, sind sie belastbar.
 type Auth struct {
-	Found      bool   `json:"found"`
-	SPF        string `json:"spf"`
-	DKIM       string `json:"dkim"`
-	DMARC      string `json:"dmarc"`
+	Found bool   `json:"found"`
+	SPF   string `json:"spf"`
+	DKIM  string `json:"dkim"`
+	DMARC string `json:"dmarc"`
+	// CompAuth ist Microsofts zusammengesetzte Bewertung (Exchange Online),
+	// auch für Domains ohne DMARC: pass, fail, softpass, none.
+	CompAuth   string `json:"compauth,omitempty"`
 	Source     string `json:"source,omitempty"`      // Authentication-Results oder Received-SPF
 	AuthservID string `json:"authserv_id,omitempty"` // Server, der das Ergebnis eingetragen hat
 	Header     string `json:"header,omitempty"`      // ausgewerteter Header, gekürzt
@@ -263,7 +266,7 @@ func (p *parser) headers(h stdmail.Header) {
 		r.Auth.Header = clean(v, 600)
 		id, res := parseAuthResults(v)
 		r.Auth.AuthservID = clean(id, 200)
-		r.Auth.SPF, r.Auth.DKIM, r.Auth.DMARC = res["spf"], res["dkim"], res["dmarc"]
+		r.Auth.SPF, r.Auth.DKIM, r.Auth.DMARC, r.Auth.CompAuth = res["spf"], res["dkim"], res["dmarc"], res["compauth"]
 		if ip := firstIP(reSenderIP, v); ip != "" {
 			r.SenderIP, r.SenderIPSource = ip, "Authentication-Results"
 		}
@@ -303,6 +306,7 @@ func (p *parser) headers(h stdmail.Header) {
 var authResults = map[string]bool{
 	"pass": true, "fail": true, "softfail": true, "neutral": true, "none": true,
 	"temperror": true, "permerror": true, "policy": true,
+	"softpass": true, // nur bei compauth (Microsoft)
 }
 
 func authResult(s string) string {
@@ -383,8 +387,14 @@ func parseAuthResults(v string) (string, map[string]string) {
 	if f := strings.Fields(parts[0]); len(f) > 0 {
 		id = f[0]
 	}
+	// Exchange Online lässt die authserv-id weg und beginnt direkt mit
+	// "spf=pass ...". Dann ist der erste Abschnitt schon ein Ergebnis.
+	results := parts[1:]
+	if first := strings.Fields(reAuthEq.ReplaceAllString(parts[0], "=")); len(first) > 0 && strings.Contains(first[0], "=") {
+		id, results = "", parts
+	}
 	res := map[string]string{}
-	for _, part := range parts[1:] {
+	for _, part := range results {
 		f := strings.Fields(reAuthEq.ReplaceAllString(part, "="))
 		if len(f) == 0 {
 			continue
@@ -397,7 +407,7 @@ func parseAuthResults(v string) (string, map[string]string) {
 		if i := strings.IndexByte(method, '/'); i >= 0 {
 			method = method[:i]
 		}
-		if method != "spf" && method != "dkim" && method != "dmarc" {
+		if method != "spf" && method != "dkim" && method != "dmarc" && method != "compauth" {
 			continue
 		}
 		result = authResult(result)
@@ -730,7 +740,7 @@ func (p *parser) finish() {
 	} else if r.Auth.Ignored > 0 {
 		p.warn("auth_older", "info", "Weitere, ältere Authentication-Results-Header nicht ausgewertet (könnten vom Absender stammen)", strconv.Itoa(r.Auth.Ignored))
 	}
-	for _, x := range []struct{ name, res string }{{"SPF", r.Auth.SPF}, {"DKIM", r.Auth.DKIM}, {"DMARC", r.Auth.DMARC}} {
+	for _, x := range []struct{ name, res string }{{"SPF", r.Auth.SPF}, {"DKIM", r.Auth.DKIM}, {"DMARC", r.Auth.DMARC}, {"compauth", r.Auth.CompAuth}} {
 		switch x.res {
 		case "fail", "softfail", "permerror", "temperror":
 			p.warn("auth_fail", "warn", x.name+" fehlgeschlagen", x.res)
