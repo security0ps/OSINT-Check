@@ -188,9 +188,9 @@ Go, Alpine and Caddy are pinned to fixed versions so that a build is reproducibl
 - Go and Alpine: `GO_IMAGE` and `RUNTIME_IMAGE` at the top of `Dockerfile`, and `go-version` in `.github/workflows/linux.yml`
 - Caddy: `image:` of the `caddy` service in `deploy/docker-compose.yml`
 
-Then run `sudo docker compose up -d --build --wait`. To also pin the exact image content, add the digest after the tag, for example `golang:1.27.4-alpine@sha256:…`. Show the digest with:
+Then run `sudo docker compose up -d --build --wait`. To also pin the exact image content, add the digest after the tag, for example `golang:1.27.5-alpine@sha256:…`. Show the digest with:
 
 ```bash
-sudo docker pull golang:1.27.4-alpine
-sudo docker image inspect --format '{{index .RepoDigests 0}}' golang:1.27.4-alpine
+sudo docker pull golang:1.27.5-alpine
+sudo docker image inspect --format '{{index .RepoDigests 0}}' golang:1.27.5-alpine
 ```

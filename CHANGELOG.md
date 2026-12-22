@@ -22,6 +22,7 @@
 - Treat empty, incomplete, malformed or foreign answers from urlscan.io, AlienVault OTX, CIRCL hashlookup, MalwareBazaar, URLhaus, RDAP and Feodo Tracker as errors of the source, never as "no finding" or "known file".
 - Distinguish invalid keys (HTTP 401) from missing permissions (HTTP 403) and classify DNS, proxy, TLS, timeout and connection errors. Messages contain only the service host name, never a proxy address, path or key.
 - Add simulated tests for malformed answers and HTTP 401, 403, 429 and 5xx on every remote source.
+- Build with Go 1.27.5, which contains upstream security fixes.
 
 ### Known limitations
 

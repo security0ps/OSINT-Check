@@ -1,7 +1,7 @@
 # Feste Versionen, damit ein Build nachvollziehbar ist. Zum Aktualisieren die
 # Versionen hier (und in .github/workflows/linux.yml) anheben, siehe INSTALL.md.
-# Optional zusätzlich mit Digest pinnen, z. B. golang:1.27.4-alpine@sha256:…
-ARG GO_IMAGE=golang:1.27.4-alpine
+# Optional zusätzlich mit Digest pinnen, z. B. golang:1.27.5-alpine@sha256:…
+ARG GO_IMAGE=golang:1.27.5-alpine
 ARG RUNTIME_IMAGE=alpine:3.24.4
 
 FROM ${GO_IMAGE} AS build
