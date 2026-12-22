@@ -308,3 +308,19 @@ func TestAuthResultsMicrosoft(t *testing.T) {
 		t.Errorf("Bericht: %+v ip=%s", rep.Auth, rep.SenderIP)
 	}
 }
+
+// 1.7.1: Links zu Hosts mit Unterstrich oder "--" an Stelle 3 und 4 fehlten in
+// 1.7.0 in der Mail-Karte und in den Prüfwerten.
+func TestLinksWithUnderscoreHosts(t *testing.T) {
+	rep := parseStr(t, "From: a@firma.de\nSubject: x\n\nhttps://my_site.example.com/login\nhttps://r4---sn-abc.example.com/x\n")
+	if len(rep.Links) != 2 {
+		t.Fatalf("Links: %+v", rep.Links)
+	}
+	hosts := map[string]bool{}
+	for _, v := range rep.Values {
+		hosts[v.Value] = true
+	}
+	if !hosts["my_site.example.com"] || !hosts["r4---sn-abc.example.com"] {
+		t.Errorf("Prüfwerte: %+v", rep.Values)
+	}
+}

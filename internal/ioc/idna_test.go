@@ -99,3 +99,34 @@ func TestUTS46HomoglyphIsDifferentDomain(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 }
+
+// 1.7.1: Unterstriche und "--" an Stelle 3 und 4 kommen in echten Hostnamen
+// vor und dürfen nicht als "nicht erkannt" enden (Fehler in 1.7.0).
+func TestUnderscoreAndHyphenHosts(t *testing.T) {
+	opt := Options{AllowDocumentation: true, InternalDomains: []string{"firma.de", "my_corp.example.org"}}
+	for in, want := range map[string]string{
+		"my_site.example.com":                  "my_site.example.com",
+		"https://my_site.example.com/login":    "https://my_site.example.com/login",
+		"_dmarc.example.com":                   "_dmarc.example.com",
+		"ab--cd.example.com":                   "ab--cd.example.com",
+		"https://r4---sn-abc.example.com/x":    "https://r4---sn-abc.example.com/x",
+		"\uff4d\uff59\uff3f\uff53.example.com": "my_s.example.com", // Vollbreite samt Unterstrich
+	} {
+		got, ok := Classify(in, opt)
+		if !ok || got.Value != want || got.Internal {
+			t.Errorf("%q: ok=%v %q intern=%v", in, ok, got.Value, got.Internal)
+		}
+	}
+	for _, in := range []string{"my_host.firma.de", "r4---x.firma.de", "a_b.fir\u00adma.de", "vpn.my_corp.example.org", "https://my_host.firma.de/x"} {
+		if got, ok := Classify(in, opt); !ok || !got.Internal {
+			t.Errorf("%q: ok=%v intern=%v", in, ok, got.Internal)
+		}
+	}
+	// Andere ASCII-Zeichen bleiben ungültig, auch wenn sie erst durch die
+	// Umwandlung entstehen.
+	for _, in := range []string{"-a.example.com", "a-.example.com", "a!b.example.com", "a\uff0fb.example.com", "a\uff20b.example.com", "a\uff1ab.example.com"} {
+		if got, ok := Classify(in, opt); ok && got.Type == Domain && got.Value != "b.example.com" {
+			t.Errorf("%q erkannt als %q", in, got.Value)
+		}
+	}
+}

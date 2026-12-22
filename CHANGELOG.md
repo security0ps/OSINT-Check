@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.7.1
+
+### Fixed
+
+- Recognize host names with an underscore (`my_site.example.com`) or with hyphens in the third and fourth position (`r4---sn-abc.example.com`) again. Version 1.7.0 listed them as not recognized, did not check them and left links to such hosts out of the email analysis.
+
+### Updating
+
+Follow [the update instructions](INSTALL.md#updating-to-a-new-version). No configuration changes are needed. Users are signed out during the restart. If you checked emails or URLs with 1.7.0, check values listed as not recognized again.
+
 ## 1.7.0
 
 ### Added
