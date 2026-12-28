@@ -318,6 +318,9 @@ func (p *parser) headers(h stdmail.Header) {
 
 // displayName warnt, wenn der Anzeigename einen anderen Absender vortäuscht.
 // Viele Mailprogramme zeigen nur diesen Namen und nicht die echte Adresse.
+// Verglichen wird bewusst die registrierbare Domain und nicht die ganze
+// Adresse: Newsletter und Teams senden oft mit einer anderen Adresse oder
+// Subdomain derselben Organisation.
 func (p *parser) displayName() {
 	r := p.rep
 	if r.FromDomain == "" {
@@ -332,7 +335,7 @@ func (p *parser) displayName() {
 			continue
 		}
 		if strings.Contains(tok, "@") {
-			p.warn("from_name_address", "warn", "Der Anzeigename enthält eine andere Adresse als der echte Absender", clean(tok, 200))
+			p.warn("from_name_address", "warn", "Der Anzeigename enthält eine Adresse mit einer anderen Domain als der echte Absender", clean(tok, 200))
 			return
 		}
 		// Fremde Domains im Namen sind normal ("Booking.com"), die eigene nicht.

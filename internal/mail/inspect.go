@@ -155,15 +155,17 @@ func (p *parser) inspectZip(name, ext string, data []byte) []string {
 	}
 	for _, f := range r.File {
 		encrypted = encrypted || f.Flags&1 != 0
-		lower := strings.ToLower(strings.ReplaceAll(f.Name, `\`, "/"))
-		if !office {
-			if strings.HasSuffix(lower, "/") {
-				continue
-			}
+		full := strings.ReplaceAll(f.Name, `\`, "/")
+		lower := strings.ToLower(full)
+		// Die Namen zählen immer: Ein beliebiges ZIP sieht mit einer Datei
+		// [Content_Types].xml wie ein Office-Dokument aus.
+		if !strings.HasSuffix(lower, "/") {
 			rlo = rlo || strings.ContainsAny(f.Name, "\u202e\u202d")
-			if e := extensions(lower); len(e) > 0 && riskyExt[e[len(e)-1]] {
-				risky = append(risky, shortName(cleanName(strings.ToValidUTF8(path.Base(strings.ReplaceAll(f.Name, `\`, "/")), "�"))))
+			if e := extensions(lower); len(e) > 0 && riskyExt[e[len(e)-1]] && !(office && officePart(ext, lower, e[len(e)-1])) {
+				risky = append(risky, shortName(cleanName(strings.ToValidUTF8(path.Base(full), "�"))))
 			}
+		}
+		if !office {
 			continue
 		}
 		switch {
@@ -211,6 +213,24 @@ func (p *parser) inspectZip(name, ext string, data []byte) []string {
 		out = append(out, reasonUnclear)
 	}
 	return out
+}
+
+// officePart erkennt Bilder (.svg) und eingefügten Text (.html), die Office
+// selbst in seinen Ordnern ablegt. Das gilt nur, wenn der Anhang auch als
+// Office-Datei geöffnet wird, nicht bei einem .zip.
+func officePart(ext, lower, partExt string) bool {
+	switch ext {
+	case "doc", "dot", "xls", "xlt", "ppt", "pot", "pps", "vsdx":
+	default:
+		if !ooxmlExt[ext] {
+			return false
+		}
+	}
+	if partExt != "svg" && partExt != "html" && partExt != "htm" {
+		return false
+	}
+	dir, _, _ := strings.Cut(strings.TrimPrefix(lower, "/"), "/")
+	return dir == "word" || dir == "xl" || dir == "ppt" || dir == "visio"
 }
 
 // readZipXML entpackt eine kleine XML-Datei. false heißt: nicht vollständig

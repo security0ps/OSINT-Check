@@ -1707,7 +1707,7 @@
       const ul = add(root, 'ul', 'p-reasons');
       m.verify.dkim.forEach((x) => add(ul, 'li', '', `DKIM ${safe(x.domain)}: ${label(SIG_RESULTS, x.result)}${x.body_changed ? t(', Kopfzeilen gültig, Text verändert', ', headers valid, body changed') : ''}${x.result === 'pass' ? (x.aligned ? t(', passt zum Absender', ', matches the sender') : t(', passt nicht zum Absender', ', does not match the sender')) : ''}${expiredNote(x)}`));
       if (m.verify.policy) add(ul, 'li', '', `DMARC ${safe(m.verify.policy_domain)}: p=${m.verify.policy}`);
-      if (m.verify.policy_error) add(ul, 'li', '', `DMARC: ${message(m.verify.policy_error)}`);
+      if (m.verify.policy_error) add(ul, 'li', '', `DMARC: ${safe(message(m.verify.policy_error))}`);
     }
     if (m.warnings.length || (m.notes && m.notes.length)) {
       add(root, 'h3', '', t('Hinweise', 'Warnings'));
@@ -1718,7 +1718,7 @@
     if (m.attachments.length) {
       add(root, 'h3', '', t('Anhänge', 'Attachments'));
       const ul = add(root, 'ul', 'p-reasons');
-      m.attachments.forEach((a) => add(ul, 'li', 'p-wrap', `${safe(a.name)} · ${formatSize(a.size)} · SHA-256 ${a.sha256}${a.risky ? ` · ⚠ ${(a.reasons || []).map(message).join('; ')}` : ''}`));
+      m.attachments.forEach((a) => add(ul, 'li', 'p-wrap', `${safe(a.name)} · ${formatSize(a.size)} · SHA-256 ${a.sha256}${a.risky ? ` · ⚠ ${(a.reasons || []).map((r) => safe(message(r))).join('; ')}` : ''}`));
     }
     if (m.links.length) {
       add(root, 'h3', '', t('Links', 'Links'));

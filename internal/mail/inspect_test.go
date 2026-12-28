@@ -3,11 +3,12 @@ package mail
 import (
 	"archive/zip"
 	"bytes"
+	"compress/flate"
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
+	"hash/crc32"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 	"unicode/utf16"
@@ -120,6 +121,15 @@ func TestInspectAttachments(t *testing.T) {
 		{"a.zip", makeZip(t, entry{name: "1.js"}, entry{name: "2.js"}, entry{name: "3.js"}, entry{name: "4.js"}), []string{reasonZipRisky + "1.js, 2.js, 3.js, …"}},
 		{"a.zip", makeZip(t, entry{name: "brief.pdf", flags: 1}), []string{reasonEncrypted}},
 		{"a.zip", makeZip(t, entry{name: "rechnung\u202efdp.txt"}), []string{reasonZipRLO}},
+		// Office-Dokument und ZIP gemischt
+		{"bilder.pptx", makeZip(t, types, entry{name: "ppt/media/image1.svg"}, entry{name: "word/afchunk.htm"}, entry{name: "word/embeddings/tabelle.xlsx"}), nil},
+		{"alt.doc", makeZip(t, types, doc, entry{name: "word/media/image1.svg"}), nil},
+		{"a.zip", makeZip(t, types, doc), nil},
+		{"a.zip", makeZip(t, types, entry{name: "Rechnung.pdf.exe"}), []string{reasonZipRisky + "Rechnung.pdf.exe"}},
+		{"a.zip", makeZip(t, types, entry{name: "word/seite.html"}), []string{reasonZipRisky + "seite.html"}},
+		{"a.zip", makeZip(t, types, entry{name: "rechnung\u202efdp.txt"}), []string{reasonZipRLO}},
+		{"brief.docx", makeZip(t, types, doc, entry{name: `word\media\start.js`}, entry{name: "seite.html"}), []string{reasonZipRisky + "start.js, seite.html"}},
+		{"brief.docx", makeZip(t, types, entry{name: "word/vbaProject.bin"}, entry{name: "word/embeddings/a.exe"}), []string{reasonMacro, reasonZipRisky + "a.exe"}},
 	} {
 		r := attach(t, c.name, c.data)
 		if got := r.Attachments[0]; !slices.Equal(got.Reasons, c.want) || got.Risky != (len(c.want) > 0) {
@@ -133,15 +143,53 @@ func TestInspectAttachments(t *testing.T) {
 	}
 }
 
+// makeBomb baut ein Dokument mit parts Teilen, die entpackt je mib MiB groß
+// sind. Der Inhalt wird stückweise und nur einmal gepackt, so braucht der Test
+// selbst kaum Speicher (er läuft auch im Docker-Build auf kleinen Servern).
+func makeBomb(t testing.TB, parts, mib int) []byte {
+	t.Helper()
+	var packed, out bytes.Buffer
+	sum := crc32.NewIEEE()
+	fw, err := flate.NewWriter(&packed, flate.BestSpeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := bytes.Repeat([]byte(" "), 1<<20)
+	for range mib {
+		sum.Write(chunk)
+		if _, err := fw.Write(chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := fw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	w := zip.NewWriter(&out)
+	if _, err := w.Create("[Content_Types].xml"); err != nil {
+		t.Fatal(err)
+	}
+	for i := range parts {
+		f, err := w.CreateRaw(&zip.FileHeader{
+			Name: fmt.Sprintf("word/_rels/%d.rels", i), Method: zip.Deflate, CRC32: sum.Sum32(),
+			CompressedSize64: uint64(packed.Len()), UncompressedSize64: uint64(mib) << 20,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write(packed.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
 // Ein Anhang darf weder viel Speicher noch viel Zeit kosten.
 func TestInspectLimits(t *testing.T) {
-	types := entry{name: "[Content_Types].xml", body: "<Types/>"}
-	bomb := []entry{types}
-	for i := 0; i < 50; i++ {
-		bomb = append(bomb, entry{name: fmt.Sprintf("word/_rels/%d.rels", i), body: strings.Repeat(" ", 20<<20)})
-	}
 	files := map[string][]byte{
-		"bombe.docx": makeZip(t, bomb...),
+		"bombe.docx": makeBomb(t, 50, 20),
 		"viele.zip":  bytes.Repeat([]byte("PK\x01\x02"), 4<<20),
 		"ole.doc":    append(slices.Clone(oleMagic), bytes.Repeat([]byte{4, 0, 1}, 5<<20)...),
 	}
@@ -188,6 +236,7 @@ func TestDisplayNameTricks(t *testing.T) {
 		`"Max Muster" <max@gmail.com>`:                  "",
 		`"max@gmail.com" <max@gmail.com>`:               "",
 		`"info@example.com" <noreply@mail.example.com>`: "",
+		`"max@example.com" <newsletter@example.com>`:    "",
 		`"Booking.com" <noreply@mailer.example.com>`:    "",
 		`"Team firma.de" <it@firma.de>`:                 "",
 		`x92@gmail.com`:                                 "",

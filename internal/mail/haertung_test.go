@@ -205,27 +205,29 @@ func TestVeryLongNameKeepsExtension(t *testing.T) {
 	}
 }
 
-// Befund 3: Das Kürzen eines IP-Kandidaten war quadratisch. Geprüft wird
-// das Wachstum: vierfache Länge darf höchstens etwa vierfache Zeit kosten
-// (quadratisch wären sechzehnfach). Das ist unabhängig vom Rechner und vom
-// Race-Detector.
+// Befund 3: Das Kürzen eines IP-Kandidaten war quadratisch. Die Suche mit
+// regexp ist garantiert linear, danach darf nur noch ein fester, kleiner
+// Aufwand kommen. Verglichen wird deshalb mit der Suche allein, auf derselben
+// Eingabe und direkt nacheinander: Rechner und Race-Detector bremsen beide
+// Seiten gleich. Erwartet ist Faktor 1, mit dem alten Fehler gemessen: 7 mit
+// Race-Detector, über 100 ohne.
+// Eine kurze Störung trifft nicht alle Versuche, ein echter Fehler schon.
 func TestFirstIPLinear(t *testing.T) {
-	timeFor := func(tail string, n int) time.Duration {
-		v := "client-ip=1" + strings.Repeat(tail, n)
-		best := time.Duration(1 << 62)
-		for i := 0; i < 3; i++ {
-			start := time.Now()
-			firstIP(reSenderIP, v)
-			if d := time.Since(start); d < best {
-				best = d
-			}
-		}
-		return best
-	}
 	for _, tail := range []string{":", ".", ":.", "1:"} {
-		small, large := timeFor(tail, 100_000), timeFor(tail, 400_000)
-		if large > 8*small+5*time.Millisecond {
-			t.Errorf("%q: 100.000 → %v, 400.000 → %v (nicht linear)", tail, small, large)
+		v := "client-ip=1" + strings.Repeat(tail, 400_000/len(tail))
+		var search, total time.Duration
+		ok := false
+		for i := 0; i < 5 && !ok; i++ {
+			start := time.Now()
+			reSenderIP.FindStringSubmatch(v)
+			search = time.Since(start)
+			start = time.Now()
+			firstIP(reSenderIP, v)
+			total = time.Since(start)
+			ok = total <= 3*search
+		}
+		if !ok {
+			t.Errorf("%q: Suche allein %v, mit Kürzen %v (nicht linear)", tail, search, total)
 		}
 	}
 	// Ganze Mail mit sehr langem Kandidaten im Authentication-Results

@@ -151,7 +151,7 @@ const language = (() => {
     "Mit Passwort geschützt, Virenscanner können den Inhalt nicht prüfen": "Password-protected, virus scanners cannot check the content",
     "Beschädigt oder ungewöhnlich aufgebaut, der Inhalt ließ sich nicht vollständig prüfen": "Damaged or built in an unusual way, the content could not be checked completely",
     "Ein Dateiname im ZIP enthält ein Richtungszeichen, die angezeigte Endung ist gefälscht": "A file name in the ZIP contains a direction character, the displayed extension is fake",
-    "Der Anzeigename enthält eine andere Adresse als der echte Absender": "The display name contains a different address than the real sender",
+    "Der Anzeigename enthält eine Adresse mit einer anderen Domain als der echte Absender": "The display name contains an address with a different domain than the real sender",
     "Der Anzeigename nennt eine eigene Domain, die Adresse ist aber fremd": "The display name mentions one of your own domains, but the address is external",
     "Dateiname enthält ein Richtungszeichen, die angezeigte Endung ist gefälscht": "File name contains a direction character, the displayed extension is fake",
     "Ein Teil der Mail ist beschädigt und wurde übersprungen": "Part of the email is damaged and was skipped",
