@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Use a logo with a transparent background. The browser tab icon adapts to light and dark tabs.
+
 ## 1.7.1
 
 ### Fixed

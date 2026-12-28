@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="3.3 3.3 57.4 57.4" fill="none" stroke="#4d9ffe" class="s" role="img" aria-label="OSINT-Check"><style>@media (prefers-color-scheme:light){.s{stroke:#1763c4}.f{fill:#1763c4}}</style>
+  <path d="M32 32 L47.2 11.3 A25.6 25.6 0 0 1 57.1 27.6 Z" class="f" fill="#4d9ffe" fill-opacity=".36" stroke="none"/>
+  <circle cx="32" cy="32" r="18.5" stroke-width="2.4"/>
+  <circle cx="32" cy="32" r="26.6" stroke-width="4.2"/>
+  <path d="M32 32 L47.2 11.3" stroke-width="3.4" stroke-linecap="round"/>
+  <circle cx="32" cy="32" r="4" class="f" fill="#4d9ffe" stroke="none"/>
+  <circle cx="20.6" cy="23.8" r="3.4" class="f" fill="#4d9ffe" stroke="none"/>
+  <circle cx="41.8" cy="43" r="3.4" class="f" fill="#4d9ffe" stroke="none"/>
+</svg>
