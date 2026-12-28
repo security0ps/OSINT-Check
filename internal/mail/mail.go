@@ -104,7 +104,8 @@ type Link struct {
 	Trimmed  string `json:"trimmed,omitempty"` // im Fließtext hinter der URL abgeschnittene Zeichen
 }
 
-// Attachment ist ein Anhang. Er wird nur gehasht, nie geöffnet.
+// Attachment ist ein Anhang. Er wird gehasht und auf Auffälligkeiten
+// durchgesehen (inspect.go), nie ausgeführt oder gespeichert.
 type Attachment struct {
 	Name    string   `json:"name"`
 	Type    string   `json:"type"`
@@ -157,6 +158,9 @@ type parser struct {
 	stopped bool
 	// obfuscated zählt Links mit verfremdeter Domain (eine Warnung genügt)
 	obfuscated int
+	// zipLeft und xmlLeft begrenzen den Blick in Anhänge, siehe inspect.go
+	zipLeft int
+	xmlLeft int64
 }
 
 // Parse zerlegt eine Mail. opt bestimmt, welche Werte als intern gelten.
@@ -165,6 +169,7 @@ func Parse(data []byte, opt ioc.Options, lim Limits) (*Report, error) {
 		return nil, ErrTooLarge
 	}
 	p := &parser{opt: opt, lim: lim, links: map[string]*Link{}, notes: map[string]bool{},
+		zipLeft: maxZipEntries, xmlLeft: maxXMLTotal,
 		rep: &Report{ReplyTo: []string{}, Warnings: []Warning{}, Links: []Link{}, Attachments: []Attachment{}, Values: []Value{}, Notes: []string{}}}
 	msg, err := stdmail.ReadMessage(bufio.NewReader(bytes.NewReader(data)))
 	if err != nil || !looksLikeMail(msg.Header) {
@@ -198,6 +203,7 @@ var (
 	wordDecoder   = &mime.WordDecoder{CharsetReader: charsetReader}
 	addressParser = &stdmail.AddressParser{WordDecoder: wordDecoder}
 	reSenderIP    = regexp.MustCompile(`(?i)(?:client-ip=|sender ip is |smtp\.remote-ip=)\s*\[?([0-9a-f:.]+)`)
+	reLooseFrom   = regexp.MustCompile(`^(.*)<\s*([^<>\s@]+@[^<>\s@]+)\s*>$`)
 	reReceivedIP  = regexp.MustCompile(`\[(?:IPv6:)?([0-9A-Fa-f:.]+)\]`)
 )
 
@@ -244,7 +250,16 @@ func (p *parser) headers(h stdmail.Header) {
 		r.FromName = clean(a.Name, 200)
 		r.FromAddress = clean(a.Address, 300)
 		r.FromDomain = addrDomain(a.Address)
+	} else if m := reLooseFrom.FindStringSubmatch(strings.TrimSpace(h.Get("From"))); m != nil && len(h["From"]) == 1 {
+		// Viele Programme zeigen auch Absender an, die nicht der Norm
+		// entsprechen, etwa: chef@firma.de <jemand@anderswo.example>
+		if _, err := addressParser.ParseList(h.Get("From")); err != nil {
+			r.FromName = strings.Trim(decodeHeader(m[1]), `"' `)
+			r.FromAddress = clean(m[2], 300)
+			r.FromDomain = addrDomain(m[2])
+		}
 	}
+	p.displayName()
 	if v := h.Get("Reply-To"); v != "" {
 		if list, err := addressParser.ParseList(v); err == nil {
 			for _, a := range list {
@@ -298,6 +313,33 @@ func (p *parser) headers(h stdmail.Header) {
 	}
 	if r.SenderIP != "" && publicIP(r.SenderIP, p.opt) == "" {
 		r.SenderIP, r.SenderIPSource = "", ""
+	}
+}
+
+// displayName warnt, wenn der Anzeigename einen anderen Absender vortäuscht.
+// Viele Mailprogramme zeigen nur diesen Namen und nicht die echte Adresse.
+func (p *parser) displayName() {
+	r := p.rep
+	if r.FromDomain == "" {
+		return
+	}
+	from, ok := ioc.Classify(r.FromDomain, p.opt)
+	name := strings.NewReplacer("＠", "@", "﹫", "@").Replace(r.FromName)
+	for _, tok := range strings.Fields(name) {
+		tok = strings.Trim(tok, "<>()[]\"'.,;:|")
+		in, known := ioc.Classify(tok, p.opt)
+		if !known || in.Type != ioc.Domain || registrable(in.Value) == registrable(r.FromDomain) {
+			continue
+		}
+		if strings.Contains(tok, "@") {
+			p.warn("from_name_address", "warn", "Der Anzeigename enthält eine andere Adresse als der echte Absender", clean(tok, 200))
+			return
+		}
+		// Fremde Domains im Namen sind normal ("Booking.com"), die eigene nicht.
+		if in.Internal && !(ok && from.Internal) {
+			p.warn("from_name_internal", "warn", "Der Anzeigename nennt eine eigene Domain, die Adresse ist aber fremd", clean(tok, 200))
+			return
+		}
 	}
 }
 
@@ -682,6 +724,10 @@ func (p *parser) attachment(name, ctype string, data []byte, origin string, rlo 
 	if rlo {
 		a.Risky = true
 		a.Reasons = append(a.Reasons, "Dateiname enthält ein Richtungszeichen, die angezeigte Endung ist gefälscht")
+	}
+	if found := p.inspect(name, data); len(found) > 0 {
+		a.Risky = true
+		a.Reasons = append(a.Reasons, found...)
 	}
 	p.rep.Attachments = append(p.rep.Attachments, a)
 }

@@ -146,8 +146,8 @@ func TestAttachments(t *testing.T) {
 	if !ok || !exe.Risky || len(exe.Reasons) != 2 || exe.SHA256 != "f95e6dc56d75508a4598e1bd9a1b395f83cf25b0e6400d066a5b68f3ba624541" {
 		t.Errorf("doppelte Endung: %+v", exe)
 	}
-	if d, ok := byName["Übersicht.docx"]; !ok || d.Risky {
-		t.Errorf("Dateiname nach RFC 2231 oder harmloser Anhang: %+v", d)
+	if d, ok := byName["Übersicht.docx"]; !ok || len(d.Reasons) != 1 || d.Reasons[0] != reasonUnclear { // enthält nur Text, kein Dokument
+		t.Errorf("Dateiname nach RFC 2231 oder Inhalt: %+v", d)
 	}
 	if h, ok := byName["login.html"]; !ok || !h.Risky {
 		t.Errorf("HTML-Anhang: %+v", h)

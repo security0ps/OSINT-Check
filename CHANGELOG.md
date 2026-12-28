@@ -1,10 +1,21 @@
 # Changelog
 
-## Unreleased
+## 1.8.0
+
+### Added
+
+- Look for warning signs inside email attachments: macros in Office files (including old `.doc` and `.xls` files), Office files that load content from the internet, password-protected ZIP and Office files, risky files inside ZIP files, disguised programs and content that does not match the file extension. Nothing is run or stored, and attachments are never sent to an outside service. See [what the check cannot do](README.md#email-analysis).
+- Warn if the display name of a sender contains a different email address than the real one, or mentions one of your `internal_domains` although the email comes from an external address.
 
 ### Changed
 
+- Read the real address of senders with a non-standard `From` header such as `boss@company.example <someone@else.example>`. Version 1.7.1 showed no sender domain for them.
+
 - Use a logo with a transparent background. The browser tab icon adapts to light and dark tabs.
+
+### Updating
+
+Follow [the update instructions](INSTALL.md#updating-to-a-new-version). No configuration changes are needed. Users are signed out during the restart.
 
 ## 1.7.1
 
